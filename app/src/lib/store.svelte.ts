@@ -66,6 +66,8 @@ export interface Settings {
   verifyAfterWrite: boolean;
   zipAfterWrite: boolean;
   pqSheetAfterWrite: boolean;
+  /** Play from the start of the written CD once a DDP image is written. */
+  playAfterWrite: boolean;
   pqLogo: string | null;
   pqLogoHeight: number;
   createdBy: string;
@@ -170,6 +172,7 @@ export const defaultSettings = (): Settings => ({
   verifyAfterWrite: true,
   zipAfterWrite: false,
   pqSheetAfterWrite: true,
+  playAfterWrite: false,
   pqLogo: null,
   pqLogoHeight: 14,
   createdBy: "",
@@ -707,6 +710,15 @@ class App {
     if (!d) return;
     d.playhead = Math.max(0, Math.round(samples));
     if (this.playing) api.seek(d.playhead);
+  }
+
+  /** Called once the DDP image of CD k (the first written) is on disk. */
+  ddpWritten(k: number) {
+    const d = this.doc;
+    if (!d || !this.settings.playAfterWrite) return;
+    const from = d.discStart(Math.min(k, d.discCount - 1)) * SPF;
+    d.playhead = from;
+    this.play(from);
   }
 
   /** Plays the seconds before and after index 01 of the given track. */

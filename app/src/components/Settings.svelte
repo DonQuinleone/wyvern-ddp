@@ -170,6 +170,7 @@
         <label class="check"><input type="checkbox" bind:checked={s.verifyAfterWrite} onchange={save} /> Verify the image after writing it</label>
         <label class="check"><input type="checkbox" bind:checked={s.pqSheetAfterWrite} onchange={save} /> Save a PQ sheet PDF beside the image</label>
         <label class="check"><input type="checkbox" bind:checked={s.zipAfterWrite} onchange={save} /> Also pack the image into a ZIP file</label>
+        <label class="check"><input type="checkbox" bind:checked={s.playAfterWrite} onchange={save} /> Start playback from the start of the disc when the image is written</label>
         <h4>PQ sheet</h4>
         <label class="row">Prepared by <input bind:value={s.createdBy} onchange={save} placeholder="Studio or engineer" /></label>
         <div class="row">Logo
