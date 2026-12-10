@@ -177,7 +177,7 @@
         <label class="row">Before the playhead <span class="pair"><input type="number" min="1" max="60" bind:value={s.autoCycleBefore} onchange={save} disabled={!s.autoCycle} /> s</span></label>
         <label class="row">After the playhead <span class="pair"><input type="number" min="1" max="60" bind:value={s.autoCycleAfter} onchange={save} disabled={!s.autoCycle} /> s</span></label>
       {:else if tab === "ddp"}
-        <p class="note">The checksum file name, UPC repetition and PQ notes are project settings (File, Project Settings).</p>
+        <p class="note">The checksum file name, PQ sheet name, UPC repetition, PQ notes and DDP dither are project settings (File, Project Settings).</p>
         <label class="check"><input type="checkbox" bind:checked={s.verifyAfterWrite} onchange={save} /> Verify the image after writing it</label>
         <label class="check"><input type="checkbox" bind:checked={s.pqSheetAfterWrite} onchange={save} /> Save a PQ sheet PDF beside the image</label>
         <label class="check"><input type="checkbox" bind:checked={s.zipAfterWrite} onchange={save} /> Also pack the image into a ZIP file</label>

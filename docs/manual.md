@@ -38,6 +38,10 @@ If a file has a different sample rate from the project, a dialog asks whether to
 
 If a WAV or AIFF file holds markers, the "Markers in the added files" dialog offers to start a track at each one, named after the marker. A marker at the very start of a file names that file's track. Settings, Adding audio, Markers sets the default to ask, always or never.
 
+### Left and right files
+
+Some recordings arrive as two mono files, one per channel. When the files you add include such pairs, Wyvern offers to join each pair into one stereo clip, named after the files with "(L+R)". A pair is two mono WAV or AIFF files in the same folder, with the same sample rate and length, whose names differ only in a `.L`/`.R`, `_L`/`_R`, `-L`/`-R` or ` L`/` R` ending. Choose Keep them separate to add them as two clips instead.
+
 ### Spacing of added audio
 
 New clips are laid out using the spacing in File, Project Settings, Adding audio. The defaults are:
@@ -59,7 +63,7 @@ Times are in CD frames. 75 frames make a second.
 - File, Save As (Cmd Shift S) saves under a new name.
 - File, Back Up Project with Audio copies the project and every original audio file into a new folder. Use it to archive or move a disc.
 - File, Open Project (Cmd O) and File, Open Recent open projects. You can also drop a `.wyvern` file on the window.
-- File, Open DDP Image reads an existing DDP folder into a new unsaved project.
+- File, Open DDP Image reads an existing DDP folder into a new unsaved project. It checks the image's MD5 checksums first. If they all match, the image opens and a message says so. If the image has no checksum file, it opens and the message says its audio was not checked. If the check finds problems, the report opens with Cancel and Open anyway, so you choose whether to open a damaged image.
 - File, Open Cue Sheet reads a `.cue` file into a new unsaved project.
 - A dot beside the tab name, and "(edited)" in the window title, mark unsaved changes. Closing a tab or quitting asks before discarding them.
 - If Settings, General, "Reopen the projects that were open when Wyvern last closed" is on, your tabs return at launch.
@@ -72,16 +76,18 @@ From top to bottom the window holds the top bar, the disc strip, the timeline wi
 ### Top bar and transport
 
 - Project tabs, with a close button on each and a plus button for a new project.
-- Previous marker, Play or stop, Next marker, Cycle and Preview transition buttons.
-- The clock. It shows the playhead as CD time (minutes:seconds:frames) or as clock time (h:mm:ss.ms). Click it to switch. Beside it are the current track number, the current index number, and either the time into the track or the time left in it. Click that figure to switch between the two.
+- Previous marker, Play or pause, Stop, Next marker, Cycle and Preview transition buttons.
+- The clock. It shows the playhead as CD time (minutes:seconds:frames) or as clock time (h:mm:ss.ms). Click the clock, away from the figures below, to switch between the two. Click the main time to switch between the time into the CD and the time left on it, which shows with a minus sign. Beside it are the current track number, the current index number, and either the time into the track or the time left in it. Click that figure to switch between the two. Settings, General, can set both choices too.
 - A monitor volume slider from -60 dB to 0 dB. It affects playback only, never the DDP or exports.
 - A button to switch between light and dark, and a button for Settings.
 
 Markers are the track starts, pause starts, indexes and the disc end. Previous and next marker jump between them and select the track you land in.
 
-Cycle loops a range. Drag on the timeline ruler to set the range, then switch Cycle on.
+Play or pause starts and pauses playback, and the playhead stays where playback stops. Stop (Playback, Stop, or the stop button) also stops playback. If Settings, Playback, "Return to where playback started when stopping" is on, Stop puts the playhead back where playback started. Stop has no key until you set one in Settings, Shortcuts.
 
-Preview transition plays a few seconds before and after the start of the selected track, so you can judge the gap or crossfade. It needs a track other than the first. The seconds before and after are set in Settings, Playback (5 s each by default).
+Cycle loops a range. Drag on the timeline ruler to set the range, then switch Cycle on. If no range is set and Settings, Playback, "With no range set on the ruler, cycle around the playhead" is on, Cycle sets a range around the playhead, 5 s before and 5 s after by default.
+
+Preview transition plays a few seconds before and after the start of the selected track, so you can judge the gap or crossfade. It needs a track other than the first. The seconds before and after are set in Settings, Playback (5 s each by default). Both are measured from index 01. With "Count the pause in the times" on, the time before is measured from the start of the pause instead, so the whole pause plays.
 
 ### Disc strip
 
@@ -100,7 +106,8 @@ The timeline shows clips on lanes, a ruler, a strip of markers and the disc end 
 - Cmd and scroll zooms around the pointer. Shift and scroll moves sideways. Alt and scroll changes the waveform height.
 - The toolbar buttons turn snap, ripple and follow-playback on or off. Snap pulls edits to clip edges, markers and the playhead. Ripple moves the clips after a clip when you move or trim it. Follow scrolls the timeline during playback.
 - The M button at the right of each lane mutes it.
-- Zoom in, zoom out and zoom to fit are on the toolbar, in View, and on the keyboard.
+- Zoom in, zoom out and zoom to fit are on the toolbar, in View, and on the keyboard. The shorter and taller waveform buttons beside them change the waveform height.
+- Each clip has a gain line across its waveform. Drag it up or down to change the clip's gain, from -60 dB to +24 dB. Hold Shift for steps of 0.1 dB. A readout shows the gain while you drag.
 
 Right-click the timeline for context menus on clips, track markers, index markers and empty space.
 
@@ -111,8 +118,9 @@ The table lists the tracks, each with its CD-Text, times and flags. The first ro
 - Edit any cell and press Enter to commit it. Escape reverts. Up and Down arrows move to the same cell in the next or previous row.
 - Click a track number to select the track. Shift-click selects a range and Cmd-click adds a row.
 - Start, Pause and index times are CD times: they count from the start of the CD the track is on.
-- Right-click a row for the context menu: play, preview transition, export the selected tracks, fill ISRCs down, copy a CD-Text field to the tracks below, shift CD-Text up or down, add an index at the playhead, flags, start or join a CD, and delete track markers.
-- Right-click the header to choose columns. File, Project Settings, Track table also sets the columns and their order. Songwriter, composer, arranger and message are hidden by default.
+- Right-click a row for the context menu: play, preview transition, export this track or the selected tracks, fill ISRCs down, copy a CD-Text field to the tracks below, shift CD-Text and ISRC up or down, add an index at the playhead, flags, start or join a CD, and delete track markers.
+- Each CD ends with an End row. Edit its time to move the end of the CD. On the last CD this is the disc end. On an earlier CD it moves the start of the next CD's pause, and the end stays at least 2 seconds before that CD's first track and after its own last marker.
+- Right-click the header to choose columns. Right-click a column's header to choose Copy column, which copies that column to the clipboard as tab-separated lines with the track numbers, ready to paste into a spreadsheet. File, Project Settings, Track table also sets the columns and their order. Songwriter, composer, arranger and message are hidden by default.
 - A small dot on a track number marks a warning or error on that track. Hover over the number to read it.
 - Index rows appear under their track, numbered from 02. The x button deletes an index.
 - The Flags column has Copy and Emph buttons for each track. A Hidden button shows on track 1 when hidden audio is on.
@@ -130,12 +138,18 @@ The side panel below the meters shows details of what is selected.
 The meters follow playback.
 
 - Left and right sample peak bars, with a peak hold marker. The hold marker turns red above -0.1 dBFS.
-- Momentary and short-term loudness bars with values in LUFS. Both show silence when playback is stopped.
+- Momentary and short-term loudness bars with values in LUFS, on an EBU R128 scale with a mark at the -23 LUFS target. Both show silence when playback is stopped.
 - Integrated loudness in LUFS, loudness range in LU, maximum true peak in dBTP, sample peak in dBFS and stereo correlation. True peak above -1 dBTP and negative correlation are highlighted.
 - A goniometer.
-- Reset peaks clears the holds and maximum values.
+- Reset meters clears the holds, the maximum values and the integrated loudness and loudness range.
 
-The readings cover what has played since the last reset, not the whole disc. Use Edit, Find Peaks to scan the whole disc.
+Settings, Playback, Meters chooses what shows: peak bars, peak hold, EBU R128 loudness, loudness range, goniometer and correlation. It also sets:
+
+- The peak hold time, from 0.5 to 30 s (2 s by default).
+- The EBU R128 scale: EBU +9 (-41 to -14 LUFS) or EBU +18 (-59 to -5 LUFS, the default).
+- Whether integrated loudness keeps running across stops. Off by default: integrated loudness, loudness range and the maximum true peak start again each time playback starts. Turn it on to measure a whole disc over several passes, and press Reset meters to start again.
+
+The readings cover what has played since playback started, or since the last reset when integrated loudness keeps running, not the whole disc. Use Edit, Find Peaks to scan the whole disc.
 
 ### Status bar
 
@@ -147,8 +161,8 @@ The right side shows the last undoable action and the format: "44.1 kHz, 16-bit 
 
 A track is a start marker with CD-Text, flags and an optional ISRC. Its audio is whatever the clips put between its start and the start of the next track.
 
-- Add a track with the M key, Edit, Split and Start Track, or by double-clicking the marker strip. Adding audio creates one track per file.
-- Delete a track marker with Delete (the clip stays), or with the context menu. Deleting a clip with Delete also removes its track markers. See [Editing clips and lanes](#editing-clips-and-lanes).
+- Add a track with the M key, Edit, Split and Start Track, or by double-clicking the marker strip. Adding audio creates one track per file. A track added before track 1 becomes the new track 1, and the old track 1 gets the default pause instead of the pause from 00:00:00.
+- Delete a track marker with Delete (the clip stays), or with the context menu. The first track of each CD cannot be deleted. A deleted track's start becomes an index of the track before it. Deleting a clip with Delete also removes its track markers. See [Editing clips and lanes](#editing-clips-and-lanes).
 - Move a track by dragging its flag or by typing a new Start time in the table. The start is kept between its neighbours.
 - Press E to end the track at the playhead. The next track's pause then starts at that point.
 - Select the last track and press E to move the disc end instead.
@@ -295,9 +309,9 @@ The context menu on a clip offers the same three choices.
 
 ### Gain and mute
 
-- Set clip gain in the inspector, from -60 to +24 dB.
+- Set clip gain in the inspector, from -60 to +24 dB, or drag the gain line across the clip's waveform. Hold Shift while dragging for steps of 0.1 dB. The clip selection stays as it is.
 - Press U to mute or unmute the selected clips. Muted clips and lanes are silent, and a warning reminds you.
-- Reset gain and fades on the clip menu returns a clip to unity gain with no fades.
+- Reset gain on the clip menu returns the selected clips to unity gain. Remove fades takes off their fades. Each is unavailable when there is nothing to reset.
 - Normalise sets gain from a measured peak. See [Analysis tools](#analysis-tools).
 
 ### Other clip actions
@@ -306,7 +320,7 @@ The context menu on a clip offers the same three choices.
 - Move to the lane above or below sends clips to another lane.
 - Replace audio file points a clip at a different file.
 - Show in Finder opens the folder of the source file.
-- Add lane, on the menu for empty space, adds a lane.
+- Add lane, on the menu for empty space or on a lane's menu, adds a lane. Right-click a lane's M button, or the lane itself, for Mute lane and Remove lane. Remove lane asks first when the lane holds clips, because the clips are deleted with it. The last lane cannot be removed.
 - A mono file plays on both sides by default. Change it to left only or right only in the inspector, or set the default in Settings, Adding audio.
 
 ### The end marker
@@ -320,9 +334,11 @@ The disc end marker sets the end of the last track. Audio after it is cut, and a
 Each CD has album fields and each track has track fields. The fields are title, performer, songwriter, composer, arranger and message. The inspector also has genre (with an optional description), language, character set, year, master ID and cover picture.
 
 - Titles and performers show in the table. Songwriter, composer, arranger and message are available as columns.
-- Copy text to the tracks below, and shift CD-Text up or down by one track, from the table's context menu.
+- Copy text to the tracks below, and shift CD-Text and ISRC up or down by one track, from the table's context menu. The ISRC moves with the text.
 - A warning appears if the album title or any track title is empty.
 - Year and cover picture are written into file tags on export. They are not part of CD-Text. The master ID goes into the DDP identifier.
+- To set the cover picture, drop a JPEG or PNG on the cover picture area in the inspector, or choose File, Set Cover Picture, or press Choose in the inspector. With several CDs, drop it on the CD you mean.
+- The inspector also has File tags, for the extra tags written into exported files. See [Tags](#tags).
 
 ### Language and character set
 
@@ -336,6 +352,8 @@ In MS-JIS every character takes two bytes. Latin letters and digits are stored a
 A character the set cannot hold turns the field red and raises an error that names the field. Fix it or switch the character set.
 
 The language list holds English, German, Spanish, French, Italian, Dutch, Swedish and Japanese.
+
+New projects start with the language and character set in Settings, New projects, Disc (English and Latin-1 by default). Make these the defaults in Project Settings copies the open project's CD-Text language and character set there too.
 
 ### ISRC
 
@@ -360,7 +378,7 @@ One project can hold several CDs on one timeline. Each is written as its own DDP
 - Track numbers and times count from 1 and from 00:00:00 on each CD. The status bar and table prefix them with the CD number.
 - Each CD has its own CD-Text, UPC/EAN, language and character set, and its own hidden audio setting.
 - Join with the previous CD or Join with the next CD merges CDs again.
-- Deleting the track that starts a CD passes the CD's details to the next track.
+- The track that starts a CD cannot be deleted. Join the CD with the previous one first.
 - Validation runs on each CD, and each message starts with "CD n:".
 - File, Write DDP Image can write one CD or all of them. Folders are named "name CD1", "name CD2" and so on.
 - PQ sheets and cue sheet exports ask which CD. Export Tracks numbers tracks from 1 on each CD, so add `{disc}` to the file name template to keep names apart.
@@ -370,7 +388,8 @@ One project can hold several CDs on one timeline. Each is written as its own DDP
 A project runs at 44.1, 48, 88.2, 96, 176.4, 192, 352.8 or 384 kHz. Set it in File, Project Settings, Disc. Positions on the timeline and in the DDP stay on the 1/44100 s grid at every rate.
 
 - Playback and audio exports run at the project rate.
-- The DDP image is always 44.1 kHz and 16-bit. A project at a higher rate is resampled, with TPDF dither when the word length is reduced. Audio that is already exact 16-bit at 44.1 kHz is copied bit for bit.
+- The DDP image is always 44.1 kHz and 16-bit. A project at a higher rate is resampled, with TPDF dither when the word length is reduced. Audio that is already exact 16-bit at 44.1 kHz is copied bit for bit. Turn off File, Project Settings, DDP and PQ sheet, "Dither the 16-bit render of the DDP" to round to 16 bits without dither.
+- Playback uses the output device's rate. Settings, Playback, Sample rate chooses the project rate when the device can play it, or the device's own rate. Wyvern DDP resamples playback when the device runs at another rate.
 - Changing the project rate converts the audio already in the project. Wyvern DDP asks before converting.
 - When you add a file at another rate, you can use that rate as the project rate (if it is one of the eight), or convert the file to the project rate. Tick Apply to all files in this import to answer once.
 - Files are converted when they enter the project. The inspector shows "Converted to ... float" for a converted source.
@@ -388,7 +407,19 @@ Edit, Find Peaks scans the whole disc and lists the sample peak and true peak, w
 
 Edit, Detect Pauses finds quiet stretches in the mix. Set a threshold in dBFS (default -60) and a minimum duration in seconds (default 1.5), then press Find pauses. The list shows the start, end and length of each stretch.
 
-Add a track after each pause adds a track at the end of each pause, placed earlier by the "Track markers before the audio" setting. A pause that begins at 00:00:00 is ignored. Use it to cut a continuous recording into tracks, then check the results by ear.
+The options are:
+
+| Option | Effect |
+| --- | --- |
+| Shortest track | Default 30 s. A pause that would leave a track shorter than this is ignored. |
+| Always split after | Default 5 s. A pause longer than this always starts a track, even if a track would be shorter than the shortest track. |
+| Make each pause the next track's pause | On by default. The pause becomes the track's pause (index 00) and the track starts where the audio returns. Off, the track starts the "Track markers before the audio" setting before the audio. |
+| Tracks | Add a track at each pause, or replace the track list. |
+| Keep the tracks' CD-Text, ISRCs and flags | When replacing. Track n keeps the details of the old track n. |
+
+The list shows each pause, and marks the ones the options ignore. The count above it says how many start a track. Silence before the first audio never starts a track, and when adding, neither does a pause that already holds a track start.
+
+Add tracks adds a track for each pause that counts. Replace the track list removes every track marker and index and makes one track for the audio before the first pause and one after each pause. The disc's own details, such as the UPC/EAN, stay. A project with several CDs can only have tracks added. The settings are remembered for next time. Use it to cut a continuous recording into tracks, then check the results by ear.
 
 ### Normalise
 
@@ -396,7 +427,9 @@ Edit, Normalise Selected Clips sets clip gain so the loudest point of each selec
 
 - Target defaults to -0.3 dBTP. It can be any value up to 0.
 - Measure true peak measures with oversampling. Turn it off to use sample peak (dBFS).
-- Keep the clips' levels relative to each other applies one gain, set by the loudest clip, to all selected clips. It needs at least two clips.
+- Each clip on its own gives every clip its own gain, so each reaches the target.
+- Together, relative to the files' original levels gives every clip the same gain, set by the loudest file. Differences in the clips' own gain are lost. It needs at least two clips.
+- Together, relative to the clips' current levels moves every clip's gain by the same amount, so the loudest clip at its current gain reaches the target and the differences between clips stay. It needs at least two clips.
 - It changes gain, not audio. You can see the result in the inspector and undo it.
 - Silent clips cannot be normalised.
 
@@ -427,11 +460,13 @@ The options are:
 | Pack it into a ZIP file for upload | Writes "name.zip" next to the folder |
 | Read it back and verify the checksums | Opens a report after writing |
 
+If Settings, DDP and PQ sheet, "Start playback from the start of the disc when the image is written" is on, playback starts from the start of the first CD written once the image is on disk.
+
 A multi-CD project writes one folder per CD, each with its own PQ sheet and ZIP if you chose them.
 
 ### PQ sheet
 
-The PQ sheet is a printable A4 PDF for the plant. It lists every track and index with times, ISRCs and the UPC/EAN. It carries the notes from Project Settings and a "prepared by" line and logo from Settings, DDP and PQ sheet (the logo height is in millimetres). You can also save one on its own with File, Export PQ Sheet.
+The PQ sheet is a printable A4 PDF for the plant. It lists every track and index with times, ISRCs and the UPC/EAN. It carries the notes from Project Settings and a "prepared by" line and logo from Settings, DDP and PQ sheet (the logo height is in millimetres). You can also save one on its own with File, Export PQ Sheet. The file name comes from File, Project Settings, DDP and PQ sheet, PQ sheet file name. The default is "{folder} PQ sheet". {folder} is the name of the DDP folder, and {album} and {project} also work. Characters that file names cannot hold become dashes.
 
 ### Verifying
 
@@ -458,13 +493,14 @@ All exports are on the File menu.
 | Export PQ Sheet | The PQ sheet as a PDF |
 | Export Track List as CSV | One row per marker, with times, codes and every CD-Text field |
 
-Open a single track export from the track table by right-clicking a row, or several by selecting rows first.
+Export one track from the track table by right-clicking its row and choosing Export this track, or several by selecting rows first.
 
 ### Audio options
 
 - Format: WAV, AIFF or FLAC; also MP3 or Ogg Vorbis for tracks and the disc file. The cue sheet export is lossless only.
 - Sample rate: the project rate by default, or another from the list. MP3 and Ogg Vorbis use 44.1 or 48 kHz.
 - Bit depth: 16, 24 or 32-bit float. FLAC has no 32-bit option.
+- FLAC: compression level from 0 (fastest) to 8 (smallest). The default is 5. Every level is lossless.
 - Dither when reducing word length (TPDF). It is off and unavailable at 32-bit float.
 - MP3: variable bitrate with a quality from V0 (best) to V9, or constant bitrate from 64 to 320 kbit/s.
 - Ogg Vorbis: quality from -1 to 10. The default is 6.
@@ -472,12 +508,14 @@ Open a single track export from the track table by right-clicking a row, or seve
 ### Track export options
 
 - Include each track's own pause at its start, and the next track's pause at its end.
-- File names use a template. The fields are `{track}`, `{track:02}`, `{disc}`, `{title}`, `{performer}`, `{album}`, `{album_performer}`, `{isrc}`, `{upc}`, `{rate}` and `{bits}`. A preview shows the result.
+- File names use a template. The fields are `{track}`, `{track:02}`, `{disc}`, `{disc_track}`, `{project}`, `{title}`, `{performer}`, `{album}`, `{album_performer}`, `{isrc}`, `{upc}`, `{rate}` and `{bits}`. A preview shows the result. `{track}` counts from 1 on each CD. `{disc_track}` counts over the whole project, and `{project}` is the project's name.
 - Put the files in a folder named after the album.
 
 ### Tags
 
 Tags are written into the exported files. WAV has RIFF INFO and Broadcast WAV with ISRC. AIFF, MP3 and WAV can carry ID3. FLAC and Ogg Vorbis use Vorbis comments. The cover picture can be embedded if the album has one.
+
+The inspector's File tags section holds extra tags that are written only into exported files, never onto the disc. Select a CD to set them for the whole album, or a track to set them for that track. A track's empty fields take the album's value, which shows in grey. The fields are subtitle, conductor, remixer, lyricist, publisher, copyright, mood, content group, tempo (BPM), key, language, original artist, original album, original lyricist, original year and lyrics. Use a three-letter code for the language, such as eng. ID3 and Vorbis comments carry all of them. RIFF INFO in WAV files carries only those it has a field for, such as the copyright, the language and the lyricist.
 
 ## App settings and project settings
 
@@ -490,12 +528,17 @@ Wyvern DDP keeps two kinds of settings apart.
 
 | Tab | Contents |
 | --- | --- |
-| General | Appearance (dark, light, or match the system), time display (CD time or clock time), snap to CD frames, snap to edges, ripple, reopen projects at launch, check for updates at launch |
+| General | Appearance (dark, light, or match the system), time display (CD time or clock time), show the time left on the CD, show the time left in the track, snap to CD frames, snap to edges, ripple, reopen projects at launch, check for updates at launch |
 | Adding audio | Ask for file order on import, file names as titles, remove leading numbers, underscores to spaces, capitalise each word, markers in WAV and AIFF files, mono files |
-| Playback | Output device, transition preview before and after seconds, follow playback |
-| DDP and PQ sheet | Verify after writing, PQ sheet after writing, ZIP after writing, prepared by, logo and logo height |
+| Playback | Output device, sample rate, buffer size, transition preview before and after seconds and whether to count the pause, follow playback, return to where playback started when stopping, meters, cycle around the playhead and its seconds before and after |
+| DDP and PQ sheet | Verify after writing, PQ sheet after writing, ZIP after writing, start playback after writing, prepared by, logo and logo height |
 | Shortcuts | Single-key shortcuts. Click one, then press the new key. |
-| New projects | The project settings that new projects start with |
+| New projects | The project settings that new projects start with, including the CD-Text language and character set |
+
+The Playback tab's output settings work like this:
+
+- Sample rate is the project rate when the device can play it, or the device's own rate.
+- Buffer size is the device's default, or from 64 to 4096 frames. Smaller buffers respond sooner but may crackle. A size the device refuses falls back to its default.
 
 Reset to defaults puts every app setting back after asking.
 
@@ -507,7 +550,7 @@ Wyvern DDP checks for updates only if you turn it on or choose Help, Check for U
 | --- | --- |
 | Disc | Sample rate, maximum disc length |
 | Adding audio | Pause between tracks, markers before and after audio, disc end spacing, one lane per file |
-| DDP and PQ sheet | Checksum file name, UPC/EAN on every PQ entry, PQ sheet notes |
+| DDP and PQ sheet | Checksum file name, UPC/EAN on every PQ entry, dither for the 16-bit DDP render, PQ sheet notes, PQ sheet file name |
 | Track table | Columns shown and their order |
 
 Use app defaults replaces the project's settings with those from Settings, New projects. Make these the defaults copies the project's settings into them.
@@ -516,17 +559,18 @@ Use app defaults replaces the project's settings with those from Settings, New p
 
 Single-key shortcuts do nothing while you are typing in a field or while a dialog is open. You can change them in Settings, Shortcuts. Shortcuts with Cmd are set in the menus.
 
-Help, Keyboard Shortcuts (Cmd /, or ?) shows the current list.
+Help, Keyboard Shortcuts (Cmd /, or ?) shows the current list. Help, Wyvern DDP Manual shows this manual in the app.
 
 ### Playback
 
 | Key | Action |
 | --- | --- |
-| Space | Play or stop |
+| Space | Play or pause |
 | Return | Play the selected track from its start |
 | Left, Right | Previous or next marker |
 | Home, End | Start or end of the disc |
 | C | Cycle the range set on the ruler |
+| Stop (no key by default) | Stop, and return to where playback started if that setting is on. Set a key in Settings, Shortcuts. |
 | T | Preview the transition into the selected track |
 
 ### Editing
@@ -564,6 +608,7 @@ Help, Keyboard Shortcuts (Cmd /, or ?) shows the current list.
 | Shift scroll | Scroll sideways |
 | Alt scroll | Waveform height |
 | Alt drag a track marker | Move it without its pause |
+| Drag a clip's gain line | Change its gain (Shift: steps of 0.1 dB) |
 | Double-click the marker strip | Add a track |
 
 ### Projects
