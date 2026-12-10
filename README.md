@@ -64,3 +64,7 @@ cargo test
 ```
 
 The DDP tests compare Wyvern's PQ descriptor, map stream and CD-Text byte for byte against filesets written by two independent tools (`crates/wyvern-core/tests/fixtures`), and the end-to-end tests check that untouched 16-bit audio reaches IMAGE.DAT bit for bit.
+
+## Licence
+
+Wyvern DDP is released under the [MIT licence](LICENSE). MP3 export links LAME, which is under the GNU LGPL; see [licenses/THIRD-PARTY-NOTICES.md](licenses/THIRD-PARTY-NOTICES.md). Because LAME is linked statically, every binary release must ship with Wyvern's complete source.

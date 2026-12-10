@@ -53,6 +53,11 @@ fn build_menu(app: &AppHandle) -> tauri::Result<(Menu<Wry>, Submenu<Wry>)> {
     let about = AboutMetadata {
         name: Some("Wyvern DDP".into()),
         version: Some(env!("CARGO_PKG_VERSION").into()),
+        copyright: Some("Copyright (c) 2026 DonQuinleone. MIT licence.".into()),
+        credits: Some(
+            "MP3 encoding uses LAME, licensed under the GNU LGPL. Licences and notices are in the app's Resources/licenses folder."
+                .into(),
+        ),
         ..Default::default()
     };
     let app_menu = Submenu::with_items(

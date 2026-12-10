@@ -6,7 +6,7 @@ default-members = ["crates/wyvern-core", "crates/wyvern-cli"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-license = "UNLICENSED"
+license = "MIT"
 publish = false
 
 [workspace.dependencies]
