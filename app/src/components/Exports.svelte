@@ -239,7 +239,7 @@
         <label class="check"><input type="checkbox" bind:checked={opts.include_own_pregap} /> Include each track's own pause at its start</label>
         <label class="check"><input type="checkbox" bind:checked={opts.include_next_pregap} /> Include the next track's pause at its end</label>
         <label class="row">File names <input class="mono" bind:value={opts.filename_template} /></label>
-        <p class="hint">Use {"{track}"}, {"{track:02}"}, {"{title}"}, {"{performer}"}, {"{album}"}, {"{album_performer}"}, {"{isrc}"}, {"{upc}"}, {"{rate}"}, {"{bits}"}.{#if preview} Track 1 becomes <b>{preview}</b>.{/if}</p>
+        <p class="hint">Use {"{track}"}, {"{track:02}"}, {"{title}"}, {"{performer}"}, {"{album}"}, {"{album_performer}"}, {"{isrc}"}, {"{upc}"}, {"{rate}"}, {"{bits}"}.{#if preview}{" "}Track 1 becomes <b>{preview}</b>.{/if}</p>
         <label class="check"><input type="checkbox" bind:checked={opts.subfolder_from_album} /> Put the files in a folder named after the album</label>
       {/if}
       <h4>Tags</h4>
