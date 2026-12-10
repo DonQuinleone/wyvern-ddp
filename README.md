@@ -6,6 +6,20 @@ Wyvern DDP assembles audio into a Red Book CD master and writes DDP 2.00 images 
 
 ![Wyvern DDP in light mode](docs/screenshots/editor-light.jpg)
 
+## What it does
+
+- Lays out WAV, AIFF, FLAC, MP3 and Ogg files on a multi-lane timeline with track, index and pause markers, clip gain, fades and crossfades.
+- Edits fades in a dedicated editor: preset and hand-drawn curves, crossfade overlap and centre, and auditioning with pre-roll, post-roll, solo, bypass and loop.
+- Runs projects at 44.1 to 384 kHz and renders the DDP at 44.1 kHz, 16-bit.
+- Splits a project into several CDs, each written as its own DDP image with its own CD-Text and codes.
+- Writes CD-Text in Latin-1 or Japanese (MS-JIS), and supports hidden audio before track 1.
+- Writes and verifies DDP 2.00 images, PQ sheets and ZIPs, and exports tracks, whole discs, cue sheets and track lists (WAV, AIFF, FLAC, MP3, Ogg Vorbis, CSV).
+- Keeps app settings (Wyvern DDP, Settings) apart from project settings (File, Project Settings), which are saved in the project.
+
+![The fade editor in dark mode](docs/screenshots/fade-editor-dark.jpg)
+
+![The fade editor in light mode](docs/screenshots/fade-editor-light.jpg)
+
 ## Layout
 
 - `crates/wyvern-core`: the engine. Project model, audio import and conversion, mixing, Red Book validation, DDP 2.00 writer, reader and verifier, exports.
@@ -15,7 +29,7 @@ Wyvern DDP assembles audio into a Red Book CD master and writes DDP 2.00 images 
 
 ## Desktop app
 
-Needs Rust, Node 20 or later and pnpm.
+Needs Rust, Node 26 or later and pnpm.
 
 ```bash
 pnpm --dir app install
