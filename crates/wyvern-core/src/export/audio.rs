@@ -21,7 +21,7 @@ use crate::audio::pcm::f64_to_extended;
 use crate::audio::render::Render;
 use crate::cdtext::GENRES;
 use crate::error::IoContext;
-use crate::msf::{SAMPLE_RATE, frames_to_samples};
+use crate::msf::{FIRST_PREGAP, SAMPLE_RATE, frames_to_samples};
 use crate::project::{PROJECT_RATES, Project};
 use crate::{Error, Result};
 
@@ -78,8 +78,9 @@ pub struct AudioExportOptions {
     pub write_id3: bool,
     pub write_vorbis_comments: bool,
     pub include_cover: bool,
-    /// Tokens: `{track}`, `{track:02}`, `{title}`, `{performer}`, `{album}`,
-    /// `{album_performer}`, `{isrc}`, `{upc}`, `{rate}`, `{bits}`.
+    /// Tokens: `{track}`, `{track:02}`, `{disc}`, `{title}`, `{performer}`, `{album}`,
+    /// `{album_performer}`, `{isrc}`, `{upc}`, `{rate}`, `{bits}`. Tracks count from 1 on
+    /// each CD of a multi-CD project.
     pub filename_template: String,
     pub subfolder_from_album: bool,
     /// MP3: variable bitrate at `mp3_quality`, else constant bitrate at `mp3_bitrate`.
@@ -245,20 +246,35 @@ fn track_tags(project: &Project, i: usize, opts: &AudioExportOptions) -> Result<
     })
 }
 
-/// Expands the file name template for track `track_index` and appends the extension.
+/// Expands the file name template for track `track_index` of the project and appends the
+/// extension.
 pub fn render_filename(project: &Project, track_index: usize, opts: &AudioExportOptions) -> String {
+    let k = project.disc_of_track(track_index);
+    let first = project.disc_spans()[k].tracks.start;
+    filename(&project.disc_project(k), track_index - first, k + 1, opts)
+}
+
+/// The file name of track `track_index` of a single CD, number `disc_number` of its project.
+fn filename(
+    project: &Project,
+    track_index: usize,
+    disc_number: usize,
+    opts: &AudioExportOptions,
+) -> String {
     let disc = project.disc();
     let track = project.tracks.get(track_index);
     let text = |f: fn(&crate::cdtext::TextFields) -> &String| {
         track.map(|t| f(&t.text).clone()).unwrap_or_default()
     };
     let n = track_index + 1;
+    let number = |n: usize, spec: Option<&str>| match spec.and_then(|s| s.parse::<usize>().ok()) {
+        Some(width) => format!("{n:0width$}"),
+        None => n.to_string(),
+    };
     let value = |name: &str, spec: Option<&str>| -> Option<String> {
         Some(match name {
-            "track" => match spec.and_then(|s| s.parse::<usize>().ok()) {
-                Some(width) => format!("{n:0width$}"),
-                None => n.to_string(),
-            },
+            "track" => number(n, spec),
+            "disc" => number(disc_number, spec),
             "title" => text(|t| &t.title),
             "performer" => {
                 let p = text(|t| &t.performer);
@@ -344,14 +360,27 @@ pub(crate) fn sanitize(name: &str) -> String {
     s
 }
 
-/// Timeline frames of track `i` as exported: index 01 (or 00) to the track end.
+/// Where the first track's file starts: index 01, or with a hidden track the end of the
+/// first two seconds, which players cannot read.
+fn first_track_start(project: &Project) -> Option<u32> {
+    let t = project.tracks.first()?;
+    Some(if t.hidden_audio {
+        t.start.min(FIRST_PREGAP)
+    } else {
+        t.start
+    })
+}
+
+/// Frames of track `i` of a single CD as exported: index 01 (or 00) to the track end.
 fn track_region(project: &Project, i: usize, opts: &AudioExportOptions) -> Result<(u32, u32)> {
     let disc = project.disc();
     let t = disc
         .tracks
         .get(i)
         .ok_or_else(|| Error::Project(format!("there is no track {}", i + 1)))?;
-    let from = if opts.include_own_pregap {
+    let from = if i == 0 && project.tracks[0].hidden_audio {
+        first_track_start(project).unwrap_or(t.start)
+    } else if opts.include_own_pregap {
         t.first()
     } else {
         t.start
@@ -376,7 +405,8 @@ fn album_dir(project: &Project, dir: &Path, opts: &AudioExportOptions) -> PathBu
     })
 }
 
-/// Writes one file per track into `dir` (or an album subfolder of it). Returns the paths.
+/// Writes one file per track of every CD into `dir` (or an album subfolder of it). Returns
+/// the paths.
 pub fn export_tracks(
     project: &Project,
     dir: &Path,
@@ -385,8 +415,18 @@ pub fn export_tracks(
 ) -> Result<Vec<PathBuf>> {
     let dir = album_dir(project, dir, opts);
     fs::create_dir_all(&dir).at(&dir)?;
-    let regions = (0..project.tracks.len())
-        .map(|i| track_region(project, i, opts))
+    let discs: Vec<Project> = (0..project.disc_count())
+        .map(|k| project.disc_project(k))
+        .collect();
+    // (CD, track on that CD) for every track of the project.
+    let tracks: Vec<(usize, usize)> = discs
+        .iter()
+        .enumerate()
+        .flat_map(|(k, d)| (0..d.tracks.len()).map(move |i| (k, i)))
+        .collect();
+    let regions = tracks
+        .iter()
+        .map(|&(k, i)| track_region(&discs[k], i, opts))
         .collect::<Result<Vec<_>>>()?;
     let total: u64 = regions
         .iter()
@@ -395,12 +435,13 @@ pub fn export_tracks(
     let mut done = 0u64;
     let mut used = HashSet::new();
     let mut paths = Vec::new();
-    for (i, (from, to)) in regions.into_iter().enumerate() {
-        let name = render_filename(project, i, opts);
+    for (&(k, i), (from, to)) in tracks.iter().zip(regions) {
+        let disc = &discs[k];
+        let name = filename(disc, i, k + 1, opts);
         let path = dir.join(unique_name(&name, &mut used));
-        let tags = track_tags(project, i, opts)?;
+        let tags = track_tags(disc, i, opts)?;
         let len = to.saturating_sub(from) as u64;
-        export_region(project, from, to, &path, opts, &tags, &mut |f| {
+        export_region(disc, from, to, &path, opts, &tags, &mut |f| {
             progress((done as f32 + f * len as f32) / total.max(1) as f32)
         })?;
         done += len;
@@ -424,7 +465,7 @@ pub(crate) fn unique_name(name: &str, used: &mut HashSet<String>) -> String {
     candidate
 }
 
-/// Writes track `index` (0-based) to `path`.
+/// Writes track `index` (0-based, counted over the whole project) to `path`.
 pub fn export_track(
     project: &Project,
     index: usize,
@@ -432,23 +473,24 @@ pub fn export_track(
     opts: &AudioExportOptions,
     progress: &mut dyn FnMut(f32) -> bool,
 ) -> Result<()> {
+    let k = project.disc_of_track(index);
+    let index = index - project.disc_spans()[k].tracks.start;
+    let project = &project.disc_project(k);
     let (from, to) = track_region(project, index, opts)?;
     let tags = track_tags(project, index, opts)?;
     export_region(project, from, to, path, opts, &tags, progress)
 }
 
-/// Writes the disc from track 1 index 01 to the lead-out as one file.
+/// Writes a single CD from track 1 index 01 (or its hidden audio) to the lead-out as one
+/// file. For a multi-CD project, pass one [`Project::disc_project`].
 pub fn export_whole_disc(
     project: &Project,
     path: &Path,
     opts: &AudioExportOptions,
     progress: &mut dyn FnMut(f32) -> bool,
 ) -> Result<()> {
-    let from = project
-        .tracks
-        .first()
-        .ok_or_else(|| Error::Project("the project has no tracks".into()))?
-        .start;
+    let from = first_track_start(project)
+        .ok_or_else(|| Error::Project("the project has no tracks".into()))?;
     export_disc_from(project, from, path, opts, progress)
 }
 

@@ -257,6 +257,7 @@ pub fn run() {
             commands::path_exists,
             commands::dir_is_empty,
             commands::export_pq_sheet,
+            commands::start_disc,
             commands::zip_folder,
             commands::render_filename,
             commands::export_tracks,

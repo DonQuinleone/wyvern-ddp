@@ -618,6 +618,7 @@ pub fn import_cue(
             isrc: t.isrc.clone(),
             copy_permitted: t.copy_permitted,
             pre_emphasis: t.pre_emphasis,
+            ..Default::default()
         });
     }
     let total = lengths.iter().sum::<u64>() + inserts.iter().map(|i| i.len).sum::<u64>();

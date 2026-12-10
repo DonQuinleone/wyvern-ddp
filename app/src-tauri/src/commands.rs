@@ -354,10 +354,17 @@ pub struct DdpExport {
     overwrite: bool,
 }
 
+/// Writes CD `disc` of the project as a DDP image.
 #[tauri::command]
-pub async fn write_ddp(app: AppHandle, project: Project, options: DdpExport) -> Res<Verification> {
+pub async fn write_ddp(
+    app: AppHandle,
+    project: Project,
+    disc: usize,
+    options: DdpExport,
+) -> Res<Verification> {
     blocking(&app.clone(), move || {
         let state = app.state::<AppState>();
+        let project = project.disc_project(disc);
         let opts = ddp::WriteOptions {
             checksum_file: options.checksum_file,
             master_id: project.album.master_id.clone(),
@@ -461,13 +468,23 @@ pub fn dir_is_empty(path: PathBuf) -> bool {
 pub async fn export_pq_sheet(
     app: AppHandle,
     project: Project,
+    disc: usize,
     path: PathBuf,
-    options: PqSheetOptions,
+    mut options: PqSheetOptions,
 ) -> Res<()> {
     blocking(&app.clone(), move || {
-        export::pqsheet::write_pq_sheet(&project, &path, &options).map_err(err)
+        let n = project.disc_count();
+        options.disc_number = (n > 1).then_some((disc + 1, n));
+        export::pqsheet::write_pq_sheet(&project.disc_project(disc), &path, &options).map_err(err)
     })
     .await
+}
+
+/// Makes track `track` the first track of a new CD.
+#[tauri::command]
+pub fn start_disc(mut project: Project, track: usize) -> Project {
+    project.start_disc_at(track);
+    project
 }
 
 #[tauri::command]
@@ -504,12 +521,14 @@ pub async fn export_tracks(
 pub async fn export_whole_disc(
     app: AppHandle,
     project: Project,
+    disc: usize,
     path: PathBuf,
     options: AudioExportOptions,
 ) -> Res<()> {
     blocking(&app.clone(), move || {
         let state = app.state::<AppState>();
         let mut report = reporter(&app, &state.cancel, "Exporting the disc");
+        let project = project.disc_project(disc);
         export::audio::export_whole_disc(&project, &path, &options, &mut report).map_err(err)
     })
     .await
@@ -519,12 +538,14 @@ pub async fn export_whole_disc(
 pub async fn export_cue(
     app: AppHandle,
     project: Project,
+    disc: usize,
     cue_path: PathBuf,
     options: AudioExportOptions,
 ) -> Res<PathBuf> {
     blocking(&app.clone(), move || {
         let state = app.state::<AppState>();
         let mut report = reporter(&app, &state.cancel, "Exporting cue sheet and audio");
+        let project = project.disc_project(disc);
         cue::export_cue_with_audio(&project, &cue_path, &options, &mut report).map_err(err)
     })
     .await

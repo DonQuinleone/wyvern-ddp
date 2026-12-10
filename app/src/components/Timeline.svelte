@@ -3,7 +3,7 @@
   import { open } from "@tauri-apps/plugin-dialog";
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
   import { api } from "../lib/api";
-  import { app } from "../lib/store.svelte";
+  import { app, keepDisc } from "../lib/store.svelte";
   import { msf, SPF, RATE } from "../lib/time";
   import { trackColor } from "../lib/colors";
   import type { Clip } from "../lib/types";
@@ -262,8 +262,22 @@
     g.fillRect(0, RULER - 0.5, width, 1);
     g.fillRect(0, TOP - 1, width, 1);
 
-    // Markers.
+    // Where each CD after the first begins: its first track's index 00.
     g.font = "600 11px 'IBM Plex Sans'";
+    for (let k = 1; k < doc.discCount; k++) {
+      const x = Math.round(xOf(doc.discStart(k) * SPF));
+      g.fillStyle = c.text;
+      g.fillRect(x - 1, RULER + 2, 2, height - RULER);
+      const label = `CD ${k + 1}`;
+      const w = g.measureText(label).width + 12;
+      g.beginPath();
+      g.roundRect(x - w, RULER + 3, w, FLAGS - 6, [4, 0, 0, 4]);
+      g.fill();
+      g.fillStyle = c.bg;
+      g.fillText(label, x - w + 6, RULER + 16);
+    }
+
+    // Markers.
     p.tracks.forEach((t, i) => {
       const col = trackColor(i, 1);
       const selected = doc.selection.kind === "track" && doc.selection.index === i;
@@ -286,7 +300,7 @@
       const x = Math.round(xOf(t.start * SPF)) + 0.5;
       g.fillStyle = col;
       g.fillRect(x - 0.5, RULER + 2, selected ? 2 : 1.5, height - RULER - 2);
-      const label = String(i + 1);
+      const label = String(doc.trackNo(i));
       const w = g.measureText(label).width + 12;
       g.beginPath();
       g.roundRect(x, RULER + 3, w, FLAGS - 6, [0, 4, 4, 0]);
@@ -729,14 +743,20 @@
     if (h.kind === "start" || h.kind === "pregap") {
       const i = h.track;
       const t = d.project.tracks[i];
+      const k = d.discOf(i);
       items = [
-        { label: `Play from track ${i + 1}`, action: () => app.play(t.start * SPF) },
+        { label: `Play from track ${d.trackNo(i)}`, action: () => app.play(t.start * SPF) },
         { label: "Preview transition", disabled: i === 0, action: () => app.previewTransition(i) },
         { sep: true },
         t.pregap != null && i > 0
-          ? { label: "Remove pause", action: () => d.edit("Remove pause", (p) => (p.tracks[i].pregap = null)) }
+          ? { label: "Remove pause", disabled: d.isDiscFirst(i), action: () => d.edit("Remove pause", (p) => (p.tracks[i].pregap = null)) }
           : { label: "Add 2-second pause", disabled: i === 0, action: () => d.edit("Add pause", (p) => (p.tracks[i].pregap = Math.max(0, p.tracks[i].start - 150))) },
         { label: h.kind === "pregap" ? "Move pause start to the nearest clip edge" : "Move track start to the nearest clip edge", action: () => snapMarkerToEdge(i, h.kind) },
+        { sep: true },
+        { label: "Start a new CD here", disabled: d.isDiscFirst(i), action: () => d.startDisc(i) },
+        { label: "Join with the previous CD", disabled: k === 0, action: () => d.joinDisc(k) },
+        { label: "Join with the next CD", disabled: k + 1 >= d.discCount, action: () => d.joinDisc(k + 1) },
+        { sep: true },
         { label: "Delete track marker", action: () => deleteTrack(i) },
       ];
     } else if (h.kind === "index") {
@@ -802,6 +822,7 @@
   export function deleteTrack(i: number) {
     if (!doc) return;
     doc.edit("Delete track", (p) => {
+      keepDisc(p, i);
       const [gone] = p.tracks.splice(i, 1);
       if (i > 0) p.tracks[i - 1].indexes.push(gone.start, ...gone.indexes);
       if (i === 0 && p.tracks[0]) p.tracks[0].pregap = 0;

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api } from "../lib/api";
-  import { app } from "../lib/store.svelte";
+  import { app, discAlbum, keepDisc } from "../lib/store.svelte";
   import { msf, parseMsf, SPF } from "../lib/time";
   import { trackColor } from "../lib/colors";
   import type { TextKey } from "../lib/types";
@@ -10,11 +10,12 @@
 
   const doc = $derived(app.doc);
   const cols = $derived(doc ? doc.columnOrder.filter((c) => doc.columns[c.key]) : []);
+  const discs = $derived(doc ? Array.from({ length: doc.discCount }, (_, k) => k) : []);
   let menu = $state<{ x: number; y: number; items: MenuItem[] } | null>(null);
   const TEXT: TextKey[] = ["title", "performer", "songwriter", "composer", "arranger", "message"];
   let wrap = $state<HTMLDivElement>();
   const HELP: Record<string, string> = {
-    start: "Where the track begins (index 01), in minutes:seconds:frames. 75 frames make a second.",
+    start: "Where the track begins (index 01) on its CD, in minutes:seconds:frames. 75 frames make a second.",
     pregap:
       "The pause (pregap, index 00) played before the track starts. Type a time here, drag the dashed marker before the track's flag on the timeline, or use the track's right-click menu.",
     isrc: "International Standard Recording Code for the track, from your label or national ISRC agency.",
@@ -39,16 +40,25 @@
     return doc?.issues.filter((x) => x.track === i) ?? [];
   }
 
-  function issueFor(i: number | null, codes: string[]) {
-    return doc?.issues.find((x) => x.track === i && codes.includes(x.code));
+  /** An issue with one of the codes on track i, or on CD k's album row when i is null. */
+  function issueFor(i: number | null, codes: string[], k = 0) {
+    return doc?.issues.find((x) => x.track === i && (i != null || (x.disc ?? 0) === k) && codes.includes(x.code));
   }
 
-  function commitText(i: number | null, key: TextKey, value: string) {
+  /** Text the CD-Text character set cannot hold, in one field. */
+  function charsetIssue(i: number | null, key: string, k = 0) {
+    return doc?.issues.find((x) => x.code === "cdtext-charset" && x.field === key && x.track === i && (i != null || (x.disc ?? 0) === k));
+  }
+
+  /** Timeline frame of 00:00:00 on the CD that holds track i: times in the table are CD times. */
+  const origin = (i: number) => doc!.discStart(doc!.discOf(i));
+
+  function commitText(i: number | null, key: TextKey, value: string, k = 0) {
     if (!doc) return;
-    const cur = i == null ? doc.project.album.text[key] : doc.project.tracks[i].text[key];
+    const cur = i == null ? discAlbum(doc.project, k).text[key] : doc.project.tracks[i].text[key];
     if (cur === value) return;
     doc.edit(`Edit ${key}`, (p) => {
-      if (i == null) p.album.text[key] = value;
+      if (i == null) discAlbum(p, k).text[key] = value;
       else p.tracks[i].text[key] = value;
     });
   }
@@ -74,7 +84,7 @@
     doc.edit("Edit ISRC", (p) => (p.tracks[i].isrc = v));
   }
 
-  async function commitUpc(value: string, input: HTMLInputElement) {
+  async function commitUpc(value: string, input: HTMLInputElement, k: number) {
     if (!doc) return;
     let v = value.trim();
     if (v) {
@@ -87,24 +97,26 @@
         return;
       }
     }
-    if (doc.project.album.upc !== v) doc.edit("Edit UPC/EAN", (p) => (p.album.upc = v));
+    if (discAlbum(doc.project, k).upc !== v) doc.edit("Edit UPC/EAN", (p) => (discAlbum(p, k).upc = v));
     input.value = v;
   }
 
   function commitStart(i: number, text: string, input: HTMLInputElement) {
     if (!doc) return;
-    const f = parseMsf(text);
+    const o = origin(i);
+    const parsed = parseMsf(text);
+    const f = parsed == null ? null : parsed + o;
     const t = doc.project.tracks[i];
     if (f == null) {
-      input.value = msf(t.start);
+      input.value = msf(t.start - o);
       return;
     }
     const prevEnd = i > 0 ? Math.max(doc.project.tracks[i - 1].start, ...doc.project.tracks[i - 1].indexes) + 1 : 0;
     const pause = t.pregap != null ? t.start - t.pregap : 0;
     const limit = t.indexes[0] ?? doc.trackEnd(i);
     const nf = Math.max(prevEnd + (i > 0 ? pause : 0), Math.min(limit - 1, f));
-    if (nf !== f) app.notify("info", `Track ${i + 1} start kept between its neighbours at ${msf(nf)}.`);
-    input.value = msf(nf);
+    if (nf !== f) app.notify("info", `Track ${doc.trackNo(i)} start kept between its neighbours at ${msf(nf - o)}.`);
+    input.value = msf(nf - o);
     if (nf === t.start) return;
     doc.edit("Move track", (p) => {
       p.tracks[i].start = nf;
@@ -127,12 +139,14 @@
   function commitIndex(i: number, k: number, text: string, input: HTMLInputElement) {
     if (!doc) return;
     const t = doc.project.tracks[i];
-    const f = parseMsf(text);
+    const o = origin(i);
+    const parsed = parseMsf(text);
+    const f = parsed == null ? null : parsed + o;
     const lo = k > 0 ? t.indexes[k - 1] + 1 : t.start + 1;
     const hi = k + 1 < t.indexes.length ? t.indexes[k + 1] - 1 : doc.trackEnd(i) - 1;
     if (f == null || f < lo || f > hi) {
-      input.value = msf(t.indexes[k]);
-      if (f != null) app.notify("error", `Index must stay between ${msf(lo)} and ${msf(hi)}.`);
+      input.value = msf(t.indexes[k] - o);
+      if (f != null) app.notify("error", `Index must stay between ${msf(lo - o)} and ${msf(hi - o)}.`);
       return;
     }
     if (f !== t.indexes[k]) doc.edit("Move index", (p) => (p.tracks[i].indexes[k] = f));
@@ -212,8 +226,9 @@
     const d = doc;
     const rows = d.rows;
     const t = d.project.tracks[i];
+    const k = d.discOf(i);
     const items: MenuItem[] = [
-      { label: `Play track ${i + 1}`, action: () => app.play(t.start * SPF) },
+      { label: `Play track ${d.trackNo(i)}`, action: () => app.play(t.start * SPF) },
       { label: "Preview transition", disabled: i === 0, action: () => app.previewTransition(i) },
       { sep: true },
     ];
@@ -229,11 +244,16 @@
       { label: "Copy permitted", action: () => d.edit("Copy flag", (p) => rows.forEach((r) => (p.tracks[r].copy_permitted = !t.copy_permitted))) },
       { label: "Pre-emphasis", action: () => d.edit("Emphasis flag", (p) => rows.forEach((r) => (p.tracks[r].pre_emphasis = !t.pre_emphasis))) },
       { sep: true },
+      { label: "Start a new CD here", disabled: d.isDiscFirst(i), action: () => d.startDisc(i) },
+      { label: "Join with the previous CD", disabled: k === 0, action: () => d.joinDisc(k) },
+      { label: "Join with the next CD", disabled: k + 1 >= d.discCount, action: () => d.joinDisc(k + 1) },
+      { sep: true },
       {
         label: rows.length > 1 ? `Delete ${rows.length} track markers` : "Delete track marker",
         action: () =>
           d.edit("Delete track", (p) => {
             for (const r of [...rows].sort((a, b) => b - a)) {
+              keepDisc(p, r);
               const [gone] = p.tracks.splice(r, 1);
               if (r > 0) p.tracks[r - 1].indexes.push(gone.start, ...gone.indexes);
             }
@@ -274,134 +294,160 @@
         </tr>
       </thead>
       <tbody>
-        <tr class="album" class:sel={doc.selection.kind === "album"}>
-          <td class="num"><button class="chip disc" onclick={() => (doc.selection = { kind: "album" })} title="Disc details">CD</button></td>
-          {#each cols as c (c.key)}
-            <td class={c.key}>
-              {#if TEXT.includes(c.key as TextKey)}
-                <input
-                  value={doc.project.album.text[c.key as TextKey]}
-                  placeholder={c.key === "title" ? "Album title" : c.key === "performer" ? "Album artist" : ""}
-                  class:soft={c.key === "title" && !!issueFor(null, ["cdtext-album-title"])}
-                  onblur={(e) => commitText(null, c.key as TextKey, e.currentTarget.value)}
-                  onkeydown={(e) => key(e, doc.project.album.text[c.key as TextKey])}
-                  spellcheck="false"
-                />
-              {:else if c.key === "isrc"}
-                <input
-                  class="mono"
-                  value={doc.project.album.upc}
-                  placeholder="UPC/EAN"
-                  onblur={(e) => commitUpc(e.currentTarget.value, e.currentTarget)}
-                  onkeydown={(e) => key(e, doc.project.album.upc)}
-                  spellcheck="false"
-                />
-              {:else if c.key === "length"}
-                <span class="mono ro">{msf(Math.max(0, doc.project.end - (doc.project.tracks[0]?.start ?? 0)))}</span>
-              {/if}
-            </td>
-          {/each}
-        </tr>
-        {#each doc.project.tracks as t, i (t.id)}
-          {@const issues = issuesFor(i)}
-          <tr
-            class="track"
-            class:sel={doc.rows.includes(i)}
-            data-row={i}
-            class:playing={app.playing && doc.trackAt(Math.floor(doc.playhead / SPF)) === i}
-            oncontextmenu={(e) => rowMenu(e, i, (e.target as HTMLElement).closest("td")?.className.split(" ")[0])}
-          >
+        {#each discs as k (k)}
+          {@const [first, last] = doc.discTracks(k)}
+          {@const album = discAlbum(doc.project, k)}
+          {#if discs.length > 1}
+            <tr class="discrow">
+              <td colspan={cols.length + 1}>
+                <strong>CD {k + 1}</strong>
+                <span class="sub">{last - first} {last - first === 1 ? "track" : "tracks"}, {msf(doc.discEnd(k) - doc.discStart(k))}</span>
+              </td>
+            </tr>
+          {/if}
+          <tr class="album" class:sel={doc.selection.kind === "album" && (doc.selection.disc ?? 0) === k}>
             <td class="num">
-              <button
-                class="chip"
-                style:background={trackColor(i)}
-                onclick={(e) => selectRow(i, e)}
-                title={issues.map((x) => x.message).join("\n") || `Track ${i + 1}`}
-              >
-                {i + 1}
-                {#if issues.length}<span class="dot" class:err={issues.some((x) => x.severity === "error")}></span>{/if}
-              </button>
+              <button class="chip disc" onclick={() => (doc.selection = { kind: "album", disc: k })} title={discs.length > 1 ? `Details of CD ${k + 1}` : "Disc details"}>CD</button>
             </td>
             {#each cols as c (c.key)}
+              {@const bad = charsetIssue(null, c.key, k)}
               <td class={c.key}>
                 {#if TEXT.includes(c.key as TextKey)}
                   <input
-                    value={t.text[c.key as TextKey]}
-                    placeholder={c.key === "title" ? `Track ${i + 1}` : ""}
-                    class:soft={c.key === "title" && !!issueFor(i, ["cdtext-track-title"])}
-                    onblur={(e) => commitText(i, c.key as TextKey, e.currentTarget.value)}
-                    onkeydown={(e) => key(e, t.text[c.key as TextKey])}
+                    value={album.text[c.key as TextKey]}
+                    placeholder={c.key === "title" ? "Album title" : c.key === "performer" ? "Album artist" : ""}
+                    class:soft={c.key === "title" && !!issueFor(null, ["cdtext-album-title"], k)}
+                    class:invalid={!!bad}
+                    title={bad?.message ?? ""}
+                    onblur={(e) => commitText(null, c.key as TextKey, e.currentTarget.value, k)}
+                    onkeydown={(e) => key(e, album.text[c.key as TextKey])}
                     spellcheck="false"
                   />
-                {:else if c.key === "start"}
-                  <input
-                    class="mono"
-                    value={msf(t.start)}
-                    class:invalid={!!issueFor(i, ["track-order", "first-pregap"])}
-                    onblur={(e) => commitStart(i, e.currentTarget.value, e.currentTarget)}
-                    onkeydown={(e) => key(e, msf(t.start))}
-                  />
-                {:else if c.key === "pregap"}
-                  <input
-                    class="mono"
-                    value={msf(pauseOf(i))}
-                    class:invalid={!!issueFor(i, ["first-pregap", "pregap-order"])}
-                    onblur={(e) => commitPause(i, e.currentTarget.value, e.currentTarget)}
-                    onkeydown={(e) => key(e, msf(pauseOf(i)))}
-                  />
-                {:else if c.key === "length"}
-                  <span class="mono ro" class:bad={!!issueFor(i, ["track-too-short"])}>{msf(doc.trackEnd(i) - t.start)}</span>
                 {:else if c.key === "isrc"}
                   <input
                     class="mono"
-                    value={t.isrc}
-                    placeholder="CC-XXX-YY-NNNNN"
-                    class:invalid={!!issueFor(i, ["isrc", "isrc-duplicate"])}
-                    title={issueFor(i, ["isrc", "isrc-duplicate"])?.message ?? ""}
-                    onblur={(e) => commitIsrc(i, e.currentTarget.value, e.currentTarget)}
-                    onkeydown={(e) => key(e, t.isrc)}
+                    value={album.upc}
+                    placeholder="UPC/EAN"
+                    onblur={(e) => commitUpc(e.currentTarget.value, e.currentTarget, k)}
+                    onkeydown={(e) => key(e, album.upc)}
                     spellcheck="false"
                   />
-                {:else if c.key === "flags"}
-                  <span class="flags">
-                    <button
-                      class="flag"
-                      class:on={t.copy_permitted}
-                      title="Digital copy permitted (DCP flag)"
-                      onclick={() => doc.edit("Copy flag", (p) => (p.tracks[i].copy_permitted = !t.copy_permitted))}>Copy</button
-                    >
-                    <button
-                      class="flag"
-                      class:on={t.pre_emphasis}
-                      title="Pre-emphasis (50/15 µs). Leave off unless the audio was mastered with emphasis."
-                      onclick={() => doc.edit("Emphasis flag", (p) => (p.tracks[i].pre_emphasis = !t.pre_emphasis))}>Emph</button
-                    >
-                  </span>
+                {:else if c.key === "length"}
+                  <span class="mono ro">{msf(Math.max(0, doc.discEnd(k) - (doc.project.tracks[first]?.start ?? 0)))}</span>
                 {/if}
               </td>
             {/each}
           </tr>
-          {#each t.indexes as ix, k (k)}
-            <tr class="index">
-              <td class="num"><span class="sub mono">{String(k + 2).padStart(2, "0")}</span></td>
+          {#each doc.project.tracks.slice(first, last) as t, j (t.id)}
+            {@const i = first + j}
+            {@const o = origin(i)}
+            {@const issues = issuesFor(i)}
+            {@const marked = issues.filter((x) => x.severity !== "info")}
+            <tr
+              class="track"
+              class:sel={doc.rows.includes(i)}
+              data-row={i}
+              class:playing={app.playing && doc.trackAt(Math.floor(doc.playhead / SPF)) === i}
+              oncontextmenu={(e) => rowMenu(e, i, (e.target as HTMLElement).closest("td")?.className.split(" ")[0])}
+            >
+              <td class="num">
+                <button
+                  class="chip"
+                  style:background={trackColor(i)}
+                  onclick={(e) => selectRow(i, e)}
+                  title={issues.map((x) => doc.issueText(x)).join("\n") || `Track ${j + 1}`}
+                >
+                  {j + 1}
+                  {#if marked.length}<span class="dot" class:err={marked.some((x) => x.severity === "error")}></span>{/if}
+                </button>
+              </td>
               {#each cols as c (c.key)}
+                {@const bad = charsetIssue(i, c.key)}
                 <td class={c.key}>
-                  {#if c.key === "start"}
+                  {#if TEXT.includes(c.key as TextKey)}
+                    <input
+                      value={t.text[c.key as TextKey]}
+                      placeholder={c.key === "title" ? `Track ${j + 1}` : ""}
+                      class:soft={c.key === "title" && !!issueFor(i, ["cdtext-track-title"])}
+                      class:invalid={!!bad}
+                      title={bad?.message ?? ""}
+                      onblur={(e) => commitText(i, c.key as TextKey, e.currentTarget.value)}
+                      onkeydown={(e) => key(e, t.text[c.key as TextKey])}
+                      spellcheck="false"
+                    />
+                  {:else if c.key === "start"}
                     <input
                       class="mono"
-                      value={msf(ix)}
-                      onblur={(e) => commitIndex(i, k, e.currentTarget.value, e.currentTarget)}
-                      onkeydown={(e) => key(e, msf(ix))}
+                      value={msf(t.start - o)}
+                      class:invalid={!!issueFor(i, ["track-order", "first-pregap"])}
+                      onblur={(e) => commitStart(i, e.currentTarget.value, e.currentTarget)}
+                      onkeydown={(e) => key(e, msf(t.start - o))}
                     />
-                  {:else if c.key === "title"}
-                    <span class="ro sublabel">
-                      Index {k + 2}
-                      <button class="ghost x" title="Delete index" onclick={() => doc.edit("Delete index", (p) => p.tracks[i].indexes.splice(k, 1))}>×</button>
+                  {:else if c.key === "pregap"}
+                    <input
+                      class="mono"
+                      value={msf(pauseOf(i))}
+                      class:invalid={!!issueFor(i, ["first-pregap", "pregap-order"])}
+                      onblur={(e) => commitPause(i, e.currentTarget.value, e.currentTarget)}
+                      onkeydown={(e) => key(e, msf(pauseOf(i)))}
+                    />
+                  {:else if c.key === "length"}
+                    <span class="mono ro" class:bad={!!issueFor(i, ["track-too-short"])}>{msf(doc.trackEnd(i) - t.start)}</span>
+                  {:else if c.key === "isrc"}
+                    <input
+                      class="mono"
+                      value={t.isrc}
+                      placeholder="CC-XXX-YY-NNNNN"
+                      class:invalid={!!issueFor(i, ["isrc", "isrc-duplicate"])}
+                      title={issueFor(i, ["isrc", "isrc-duplicate"])?.message ?? ""}
+                      onblur={(e) => commitIsrc(i, e.currentTarget.value, e.currentTarget)}
+                      onkeydown={(e) => key(e, t.isrc)}
+                      spellcheck="false"
+                    />
+                  {:else if c.key === "flags"}
+                    <span class="flags">
+                      <button
+                        class="flag"
+                        class:on={t.copy_permitted}
+                        title="Digital copy permitted (DCP flag)"
+                        onclick={() => doc.edit("Copy flag", (p) => (p.tracks[i].copy_permitted = !t.copy_permitted))}>Copy</button
+                      >
+                      <button
+                        class="flag"
+                        class:on={t.pre_emphasis}
+                        title="Pre-emphasis (50/15 µs). Leave off unless the audio was mastered with emphasis."
+                        onclick={() => doc.edit("Emphasis flag", (p) => (p.tracks[i].pre_emphasis = !t.pre_emphasis))}>Emph</button
+                      >
+                      {#if t.hidden_audio && doc.isDiscFirst(i)}
+                        <button class="flag on" title="Hidden audio before index 01. Change it in the track inspector." onclick={(e) => selectRow(i, e)}>Hidden</button>
+                      {/if}
                     </span>
                   {/if}
                 </td>
               {/each}
             </tr>
+            {#each t.indexes as ix, n (n)}
+              <tr class="index">
+                <td class="num"><span class="sub mono">{String(n + 2).padStart(2, "0")}</span></td>
+                {#each cols as c (c.key)}
+                  <td class={c.key}>
+                    {#if c.key === "start"}
+                      <input
+                        class="mono"
+                        value={msf(ix - o)}
+                        onblur={(e) => commitIndex(i, n, e.currentTarget.value, e.currentTarget)}
+                        onkeydown={(e) => key(e, msf(ix - o))}
+                      />
+                    {:else if c.key === "title"}
+                      <span class="ro sublabel">
+                        Index {n + 2}
+                        <button class="ghost x" title="Delete index" onclick={() => doc.edit("Delete index", (p) => p.tracks[i].indexes.splice(n, 1))}>×</button>
+                      </span>
+                    {/if}
+                  </td>
+                {/each}
+              </tr>
+            {/each}
           {/each}
         {/each}
       </tbody>
@@ -543,6 +589,13 @@
   }
   tr.index td {
     height: 26px;
+  }
+  tr.discrow td {
+    padding: 10px 10px 4px;
+    border-bottom: 1px solid var(--line);
+  }
+  tr.discrow .sub {
+    margin-left: 8px;
   }
   .sub {
     color: var(--faint);

@@ -45,7 +45,12 @@ pub fn backup_project(
     fs::create_dir_all(&audio).at(&audio)?;
 
     let mut originals: Vec<PathBuf> = project.sources.iter().map(|s| s.path.clone()).collect();
-    originals.extend(project.album.cover.clone());
+    let disc_albums = project.tracks.iter().filter_map(|t| t.new_disc.as_ref());
+    originals.extend(
+        std::iter::once(&project.album)
+            .chain(disc_albums)
+            .filter_map(|a| a.cover.clone()),
+    );
     let mut unique = Vec::new();
     let mut seen = HashSet::new();
     for p in originals {
@@ -78,8 +83,11 @@ pub fn backup_project(
     for s in &mut backup.sources {
         s.path = copies[&s.path].clone();
     }
-    if let Some(c) = &mut backup.album.cover {
-        *c = copies[c].clone();
+    let disc_albums = backup.tracks.iter_mut().filter_map(|t| t.new_disc.as_mut());
+    for a in std::iter::once(&mut backup.album).chain(disc_albums) {
+        if let Some(c) = &mut a.cover {
+            *c = copies[c].clone();
+        }
     }
     let mut stem = sanitize(project_name);
     if stem.is_empty() {

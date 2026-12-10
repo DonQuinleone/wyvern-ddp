@@ -14,11 +14,14 @@ export interface Genre {
   text: string;
 }
 
+export type Charset = "latin1" | "ms-jis";
+
 export interface Album {
   text: TextFields;
   upc: string;
   genre: Genre | null;
   language: number;
+  charset: Charset;
   master_id: string;
   cover: string | null;
   year: string;
@@ -91,6 +94,10 @@ export interface Track {
   isrc: string;
   copy_permitted: boolean;
   pre_emphasis: boolean;
+  /** Set when the track starts another CD: that CD's album data. */
+  new_disc?: Album | null;
+  /** Audio before index 01 of a CD's first track is a deliberate hidden track. */
+  hidden_audio?: boolean;
 }
 
 export interface ProjectSettings {
@@ -144,10 +151,15 @@ export interface Project {
 }
 
 export interface Issue {
-  severity: "warning" | "error";
+  severity: "info" | "warning" | "error";
   code: string;
   message: string;
+  /** Index into the project's tracks. */
   track: number | null;
+  /** CD-Text field, such as "title". */
+  field: string | null;
+  /** Index of the CD. */
+  disc: number | null;
 }
 
 export interface Finding {
@@ -218,7 +230,7 @@ export const emptyText = (): TextFields => ({
 
 export const emptyProject = (): Project => ({
   format: 1,
-  album: { text: emptyText(), upc: "", genre: null, language: 9, master_id: "", cover: null, year: "" },
+  album: { text: emptyText(), upc: "", genre: null, language: 9, charset: "latin1", master_id: "", cover: null, year: "" },
   sources: [],
   lanes: [{ id: 1, name: "1", muted: false }],
   clips: [],

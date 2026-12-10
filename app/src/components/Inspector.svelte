@@ -1,9 +1,9 @@
 <script lang="ts">
   import { open } from "@tauri-apps/plugin-dialog";
-  import { app } from "../lib/store.svelte";
+  import { app, discAlbum } from "../lib/store.svelte";
   import { msf, parseMsf, SPF, RATE } from "../lib/time";
   import { trackColor } from "../lib/colors";
-  import type { ChannelMap, FadeCurve, TextKey } from "../lib/types";
+  import type { Album, ChannelMap, Charset, FadeCurve, TextKey } from "../lib/types";
   import { TEXT_KEYS } from "../lib/types";
   import { PRESETS } from "../lib/fades";
   import CurveIcon from "./CurveIcon.svelte";
@@ -14,6 +14,19 @@
     "Latin", "Musical", "New age", "Opera", "Operetta", "Pop", "Rap", "Reggae", "Rock", "Rhythm and blues",
     "Sound effects", "Spoken word", "World music",
   ];
+  // Codes from the CD-Text language table (EBU Tech 3258).
+  const LANGUAGES: { code: number; name: string }[] = [
+    { code: 0x09, name: "English" },
+    { code: 0x08, name: "German" },
+    { code: 0x0a, name: "Spanish" },
+    { code: 0x0f, name: "French" },
+    { code: 0x15, name: "Italian" },
+    { code: 0x1d, name: "Dutch" },
+    { code: 0x28, name: "Swedish" },
+    { code: 0x69, name: "Japanese" },
+  ];
+  const JAPANESE = 0x69;
+  const ENGLISH = 0x09;
   const LABELS: Record<TextKey, string> = {
     title: "Title",
     performer: "Performer",
@@ -30,11 +43,28 @@
   const ti = $derived(sel.kind === "track" ? sel.index : -1);
   const track = $derived(doc && ti >= 0 ? doc.project.tracks[ti] : undefined);
   const pause = $derived(track ? track.start - (track.pregap ?? (ti === 0 ? 0 : track.start)) : 0);
+  const multi = $derived((doc?.discCount ?? 1) > 1);
+  const dk = $derived(sel.kind === "album" ? Math.min(sel.disc ?? 0, (doc?.discCount ?? 1) - 1) : 0);
+  const album = $derived(doc ? discAlbum(doc.project, dk) : undefined);
+  const discFirst = $derived(!!doc && ti >= 0 && doc.isDiscFirst(ti));
 
   function setText(i: number | null, k: TextKey, v: string) {
     if (!doc) return;
-    const cur = i == null ? doc.project.album.text[k] : doc.project.tracks[i].text[k];
-    if (cur !== v) doc.edit(`Edit ${k}`, (p) => (i == null ? (p.album.text[k] = v) : (p.tracks[i].text[k] = v)));
+    const cur = i == null ? discAlbum(doc.project, dk).text[k] : doc.project.tracks[i].text[k];
+    if (cur !== v) doc.edit(`Edit ${k}`, (p) => (i == null ? (discAlbum(p, dk).text[k] = v) : (p.tracks[i].text[k] = v)));
+  }
+
+  function albumEdit(label: string, fn: (a: Album) => void) {
+    if (!doc) return;
+    const k = dk;
+    doc.edit(label, (p) => fn(discAlbum(p, k)));
+  }
+
+  function setCharset(c: Charset) {
+    albumEdit("Character set", (a) => {
+      a.charset = c;
+      if (c === "ms-jis" && a.language === ENGLISH) a.language = JAPANESE;
+    });
   }
 
   function clipEdit(label: string, fn: (c: NonNullable<typeof clip>) => void) {
@@ -47,7 +77,7 @@
 
   async function chooseCover() {
     const f = await open({ filters: [{ name: "Pictures", extensions: ["jpg", "jpeg", "png"] }] });
-    if (f && doc) doc.edit("Cover picture", (p) => (p.album.cover = f as string));
+    if (f) albumEdit("Cover picture", (a) => (a.cover = f as string));
   }
 </script>
 
@@ -102,7 +132,7 @@
       </label>
     {/if}
   {:else if track}
-    <h3><span class="sw" style:background={trackColor(ti)}></span>Track {ti + 1}</h3>
+    <h3><span class="sw" style:background={trackColor(ti)}></span>Track {doc.trackNo(ti)}{#if multi}&nbsp;of CD {doc.discOf(ti) + 1}{/if}</h3>
     {#each TEXT_KEYS as k (k)}
       <label>{LABELS[k]} <input value={track.text[k]} onblur={(e) => setText(ti, k, e.currentTarget.value)} /></label>
     {/each}
@@ -119,13 +149,15 @@
         onkeydown={(e) => e.key === "Enter" && e.currentTarget.blur()}
       />
       {#if ti > 0}
-        <button onclick={() => doc.setPause(ti, 0)} disabled={pause === 0}>None</button>
+        <button onclick={() => doc.setPause(ti, 0)} disabled={pause === 0 || discFirst}>None</button>
         <button onclick={() => doc.setPause(ti, 150)}>2 s</button>
       {/if}
     </div>
     <p class="hint">
       {#if ti === 0}
         The first track must start at least 2 seconds (00:02:00) into the disc. This gap is its pause.
+      {:else if discFirst}
+        This track starts CD {doc.discOf(ti) + 1}. Its pause is where that CD begins (00:00:00) and must last at least 2 seconds.
       {:else}
         Silence or audio played before the track's index 01, shown as index 00 on players. You can also drag the dashed marker before the track's flag on the timeline.
       {/if}
@@ -140,37 +172,74 @@
       Pre-emphasis (50/15 µs)
     </label>
     <p class="hint">Copy sets the DCP flag that tells players and rippers copying is allowed. Only set pre-emphasis if the audio was mastered with emphasis; players then apply de-emphasis.</p>
+    {#if discFirst}
+      <h4>Hidden track</h4>
+      <label class="check">
+        <input type="checkbox" checked={!!track.hidden_audio} onchange={() => doc.edit("Hidden audio", (p) => (p.tracks[ti].hidden_audio = !track.hidden_audio))} />
+        Hidden audio before track 1
+      </label>
+      <p class="hint">
+        Audio in track 1's pause, before its index 01. Players start at index 01, so listeners only hear it by rewinding from the start of track 1. To make one, move track 1's start
+        to where the main programme begins and leave the first 2 seconds of the {multi ? "CD" : "disc"} silent. With this on, the check reports the hidden audio as intended instead of
+        warning about it.
+      </p>
+    {/if}
     <dl>
-      <dt>Index 01</dt><dd class="mono">{msf(track.start)}</dd>
+      <dt>Index 01</dt><dd class="mono">{msf(track.start - doc.discStart(doc.discOf(ti)))}</dd>
       <dt>Length</dt><dd class="mono">{msf(doc.trackEnd(ti) - track.start)}</dd>
       <dt>ISRC</dt><dd class="mono">{track.isrc || "none"}</dd>
     </dl>
-  {:else}
-    <h3>Disc</h3>
+  {:else if album}
+    <h3>{multi ? `CD ${dk + 1} of ${doc.discCount}` : "Disc"}</h3>
+    {#if multi}
+      <p class="hint">Each CD has its own title, codes and CD-Text. A new CD starts with a copy of CD 1's details.</p>
+    {/if}
     {#each TEXT_KEYS as k (k)}
-      <label>{LABELS[k]} <input value={doc.project.album.text[k]} onblur={(e) => setText(null, k, e.currentTarget.value)} /></label>
+      <label>{LABELS[k]} <input value={album.text[k]} onblur={(e) => setText(null, k, e.currentTarget.value)} /></label>
     {/each}
     <label>Genre
-      <select value={doc.project.album.genre?.code ?? 0}
+      <select value={album.genre?.code ?? 0}
         onchange={(e) => {
           const code = Number(e.currentTarget.value);
-          doc.edit("Genre", (p) => (p.album.genre = code ? { code, text: p.album.genre?.text ?? "" } : null));
+          albumEdit("Genre", (a) => (a.genre = code ? { code, text: a.genre?.text ?? "" } : null));
         }}>
         {#each GENRES as g, i (i)}{#if i !== 1}<option value={i}>{i === 0 ? "None" : g}</option>{/if}{/each}
       </select>
     </label>
-    {#if doc.project.album.genre}
-      <label>Genre description <input value={doc.project.album.genre.text} onblur={(e) => doc.edit("Genre text", (p) => (p.album.genre!.text = e.currentTarget.value))} /></label>
+    {#if album.genre}
+      <label>Genre description <input value={album.genre.text} onblur={(e) => albumEdit("Genre text", (a) => (a.genre!.text = e.currentTarget.value))} /></label>
     {/if}
-    <label>Year <input value={doc.project.album.year} maxlength="4" inputmode="numeric" placeholder="Written into file tags only"
-      onblur={(e) => e.currentTarget.value.trim() !== doc.project.album.year && doc.edit("Year", (p) => (p.album.year = e.currentTarget.value.trim()))} /></label>
-    <label>Master ID <input value={doc.project.album.master_id} maxlength="48" placeholder="Written into the DDP identifier"
-      onblur={(e) => e.currentTarget.value !== doc.project.album.master_id && doc.edit("Master ID", (p) => (p.album.master_id = e.currentTarget.value))} /></label>
+    <div class="grid2">
+      <label>CD-Text language
+        <select value={album.language} onchange={(e) => albumEdit("Language", (a) => (a.language = Number(e.currentTarget.value)))}>
+          {#each LANGUAGES as l (l.code)}<option value={l.code}>{l.name}</option>{/each}
+          {#if !LANGUAGES.some((l) => l.code === album.language)}
+            <option value={album.language}>Code 0x{album.language.toString(16).padStart(2, "0").toUpperCase()}</option>
+          {/if}
+        </select>
+      </label>
+      <label>Character set
+        <select value={album.charset ?? "latin1"} onchange={(e) => setCharset(e.currentTarget.value as Charset)}>
+          <option value="latin1">Latin-1</option>
+          <option value="ms-jis">Japanese (MS-JIS)</option>
+        </select>
+      </label>
+    </div>
+    {#if album.charset === "ms-jis"}
+      <p class="hint">
+        MS-JIS is Shift-JIS as used on Japanese CDs. Every character takes two bytes, so Latin letters and digits are stored as their full-width forms and the CD-Text space
+        holds about half as many characters. Half-width katakana cannot be used.
+      </p>
+    {/if}
+    <label>Year <input value={album.year ?? ""} maxlength="4" inputmode="numeric" placeholder="Written into file tags only"
+      onblur={(e) => e.currentTarget.value.trim() !== (album.year ?? "") && albumEdit("Year", (a) => (a.year = e.currentTarget.value.trim()))} /></label>
+    <label>Master ID <input value={album.master_id} maxlength="48" placeholder="Written into the DDP identifier"
+      onblur={(e) => e.currentTarget.value !== album.master_id && albumEdit("Master ID", (a) => (a.master_id = e.currentTarget.value))} /></label>
     <div class="cover">
       <span>Cover picture</span>
-      {#if doc.project.album.cover}
-        <span class="path" title={doc.project.album.cover}>{doc.project.album.cover.split(/[\\/]/).pop()}</span>
-        <button class="ghost" onclick={() => doc.edit("Remove cover", (p) => (p.album.cover = null))}>Remove</button>
+      {#if album.cover}
+        <span class="path" title={album.cover}>{album.cover.split(/[\\/]/).pop()}</span>
+        <button class="ghost" onclick={() => albumEdit("Remove cover", (a) => (a.cover = null))}>Remove</button>
       {:else}
         <button onclick={chooseCover}>Choose…</button>
       {/if}

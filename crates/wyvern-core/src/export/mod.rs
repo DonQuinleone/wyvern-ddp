@@ -9,15 +9,22 @@ use std::path::Path;
 
 use crate::audio::mix::ProjectSource;
 use crate::project::Project;
-use crate::{Result, ddp};
+use crate::{Error, Result, ddp};
 
-/// Renders the project and writes a DDP 2.00 fileset.
+/// Renders a single CD and writes a DDP 2.00 fileset. For a multi-CD project, write each
+/// [`Project::disc_project`] in turn.
 pub fn write_ddp(
     project: &Project,
     dir: &Path,
     opts: &ddp::WriteOptions,
     progress: &mut dyn FnMut(f32) -> bool,
 ) -> Result<ddp::Written> {
+    let n = project.disc_count();
+    if n > 1 {
+        return Err(Error::Project(format!(
+            "the project holds {n} CDs; each is written as its own DDP image"
+        )));
+    }
     let disc = project.disc();
     let mut source = ProjectSource::new(project)?;
     let mut opts = opts.clone();

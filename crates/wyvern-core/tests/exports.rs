@@ -441,6 +441,75 @@ fn file_name_templates() {
 }
 
 #[test]
+fn multi_cd_exports_count_tracks_per_cd() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut p, samples) = album(tmp.path());
+    p.start_disc_at(1);
+    p.tracks[1].new_disc.as_mut().unwrap().text.title = "Second Disc".into();
+    let opts = AudioExportOptions {
+        filename_template: "{disc}-{track:02} {album}".into(),
+        write_bwf: false,
+        write_id3: false,
+        write_riff_info: false,
+        ..Default::default()
+    };
+    assert_eq!(render_filename(&p, 2, &opts), "2-02 Second Disc.wav");
+    let files = export_tracks(&p, &tmp.path().join("out"), &opts, &mut |_| true).unwrap();
+    let names: Vec<String> = files
+        .iter()
+        .map(|f| f.file_name().unwrap().to_string_lossy().into())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "1-01 Example Album.wav",
+            "2-01 Second Disc.wav",
+            "2-02 Second Disc.wav"
+        ]
+    );
+    // CD 2's first track is its own audio from index 01, bit-exact.
+    let (_, got) = read_pcm(&files[1]);
+    let at = (p.clips[1].position - p.tracks[1].start as u64 * SAMPLES_PER_FRAME) as usize * 2;
+    assert_eq!(ints(&got[at..at + samples[1].len()]), samples[1]);
+
+    let csv = table_csv(&p);
+    let lines: Vec<&str> = csv.split("\r\n").collect();
+    assert!(lines[0].starts_with("CD,Track,Index,"));
+    assert!(lines[1].starts_with("1,Album,"));
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("2,Album,") && l.contains("Second Disc"))
+    );
+    assert!(lines.contains(&"2,01,00,00:00:00,00:02:00,,,,,,,,"));
+}
+
+#[test]
+fn hidden_track_audio_is_exported_with_track_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut p, samples) = album(tmp.path());
+    p.tracks.remove(0);
+    p.tracks[0].pregap = Some(0);
+    p.tracks[0].hidden_audio = true;
+    let opts = AudioExportOptions {
+        write_bwf: false,
+        write_id3: false,
+        write_riff_info: false,
+        ..Default::default()
+    };
+    let path = tmp.path().join("t1.wav");
+    export_track(&p, 0, &path, &opts, &mut |_| true).unwrap();
+    let (layout, got) = read_pcm(&path);
+    let disc = p.disc();
+    assert_eq!(
+        layout.frames,
+        (disc.tracks[1].start - FIRST_PREGAP) as u64 * SAMPLES_PER_FRAME
+    );
+    let at = (p.clips[0].position - FIRST_PREGAP as u64 * SAMPLES_PER_FRAME) as usize * 2;
+    assert_eq!(ints(&got[at..at + samples[0].len()]), samples[0]);
+}
+
+#[test]
 fn csv_table() {
     let tmp = tempfile::tempdir().unwrap();
     let (p, _) = album(tmp.path());
@@ -706,6 +775,7 @@ fn pq_sheet_pdf() {
                 },
                 ..Default::default()
             },
+            ..Default::default()
         });
     }
     p.end = f + 60;
@@ -716,7 +786,9 @@ fn pq_sheet_pdf() {
         logo_height_mm: 20.0,
         custom_text: "Prepared by: Example Mastering\nCatalogue EX-001".into(),
         created_by: "Wyvern DDP test".into(),
+        disc_number: None,
     };
+
     let out = std::env::var_os("WYVERN_PQ_OUT")
         .map(PathBuf::from)
         .unwrap_or_else(|| tmp.path().join("PQ.pdf"));

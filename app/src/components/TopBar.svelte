@@ -70,7 +70,7 @@
   }}>
     <span class="big mono">{app.settings.timeDisplay === "msf" ? msf(frame) : clock(doc?.playhead ?? 0)}</span>
     <span class="small">
-      <span><em>Track</em> <b class="mono">{track >= 0 ? String(track + 1).padStart(2, "0") : "--"}</b></span>
+      <span><em>Track</em> <b class="mono">{track >= 0 && doc ? String(doc.trackNo(track)).padStart(2, "0") : "--"}</b></span>
       <span><em>Index</em> <b class="mono">{String(index).padStart(2, "0")}</b></span>
       <span
         role="button"

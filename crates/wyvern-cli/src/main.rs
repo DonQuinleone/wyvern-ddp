@@ -37,7 +37,8 @@ enum Command {
     },
     /// Check a project against Red Book rules.
     Validate { project: PathBuf },
-    /// Render a project to a DDP 2.00 fileset.
+    /// Render a project to a DDP 2.00 fileset; a multi-CD project gets one per CD, in
+    /// folders named after OUT with " CD1", " CD2" and so on appended.
     Build {
         project: PathBuf,
         out: PathBuf,
@@ -77,6 +78,7 @@ fn print_issues(issues: &[validate::Issue]) -> bool {
         let label = match i.severity {
             Severity::Error => "error",
             Severity::Warning => "warning",
+            Severity::Info => "info",
         };
         println!("{label}: {}", i.message);
     }
@@ -136,18 +138,29 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 overwrite,
                 ..Default::default()
             };
-            let mut shown = u32::MAX;
-            let written = wyvern_core::export::write_ddp(&p, &out, &opts, &mut |f| {
-                let pct = (f * 100.0) as u32;
-                if pct != shown {
-                    shown = pct;
-                    eprint!("\rwriting {pct}%");
+            let discs = p.disc_count();
+            for k in 0..discs {
+                let dir = if discs == 1 {
+                    out.clone()
+                } else {
+                    let mut name = out.file_name().unwrap_or_default().to_owned();
+                    name.push(format!(" CD{}", k + 1));
+                    out.with_file_name(name)
+                };
+                let mut shown = u32::MAX;
+                let d = p.disc_project(k);
+                let written = wyvern_core::export::write_ddp(&d, &dir, &opts, &mut |f| {
+                    let pct = (f * 100.0) as u32;
+                    if pct != shown {
+                        shown = pct;
+                        eprint!("\rwriting {}: {pct}%", dir.display());
+                    }
+                    true
+                })?;
+                eprintln!();
+                for (name, size, md5) in &written.files {
+                    println!("{md5}  {size:>12}  {name}");
                 }
-                true
-            })?;
-            eprintln!();
-            for (name, size, md5) in &written.files {
-                println!("{md5}  {size:>12}  {name}");
             }
             Ok(ExitCode::SUCCESS)
         }

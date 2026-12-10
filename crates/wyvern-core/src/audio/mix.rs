@@ -68,6 +68,8 @@ impl MixClip {
 
 /// Renders the audible clips of a project at any position, in samples at the project rate.
 pub struct Mixer {
+    /// Timeline sample of the project's 00:00:00, added to every render position.
+    origin: u64,
     clips: Vec<MixClip>,
     readers: HashMap<u64, PcmReader>,
     scratch: Vec<f32>,
@@ -102,6 +104,7 @@ impl Mixer {
             }
         }
         Ok(Self {
+            origin: crate::msf::frames_to_samples(project.origin),
             clips,
             readers,
             scratch: Vec::new(),
@@ -117,6 +120,7 @@ impl Mixer {
     /// Mixes interleaved stereo for samples `start..start + out.len() / 2` at the mixer's rate.
     pub fn render(&mut self, start: u64, out: &mut [f32]) -> Result<()> {
         out.fill(0.0);
+        let start = start + self.origin;
         let frames = (out.len() / 2) as u64;
         let end = start + frames;
         for c in &self.clips {
