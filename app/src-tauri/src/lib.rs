@@ -150,7 +150,8 @@ fn build_menu(app: &AppHandle) -> tauri::Result<(Menu<Wry>, Submenu<Wry>)> {
         "Playback",
         true,
         &[
-            &item(app, "play", "Play or Stop", None)?,
+            &item(app, "play", "Play or Pause", None)?,
+            &item(app, "stop", "Stop", None)?,
             &item(app, "prev-marker", "Previous Marker", None)?,
             &item(app, "next-marker", "Next Marker", None)?,
             &item(app, "cycle", "Cycle", None)?,

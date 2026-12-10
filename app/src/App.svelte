@@ -349,6 +349,7 @@
     "find-peaks": () => (app.dialog = "peaks"),
     pauses: () => (app.dialog = "pauses"),
     play: () => app.toggle(),
+    stop: () => app.stopPlayback(),
     "prev-marker": prevMarker,
     "next-marker": nextMarker,
     cycle: () => app.toggleCycle(),
@@ -382,6 +383,7 @@
     if (!doc) return;
     const actions: Record<string, () => void> = {
       play: () => app.toggle(),
+      stop: commands.stop,
       "play-track": () => app.play(doc.selection.kind === "track" ? doc.project.tracks[doc.selection.index].start * SPF : 0),
       "prev-marker": prevMarker,
       "next-marker": nextMarker,

@@ -154,6 +154,8 @@
         <label class="check"><input type="checkbox" bind:checked={s.transitionCountPause} onchange={save} /> Count the pause in the times</label>
         <p class="note">Off: both times are measured from index 01. On: the time before is measured from the start of the pause, so the whole pause plays.</p>
         <label class="check"><input type="checkbox" bind:checked={s.followPlayhead} onchange={save} /> Scroll the timeline to follow playback</label>
+        <label class="check"><input type="checkbox" bind:checked={s.returnOnStop} onchange={save} /> Return to where playback started when stopping</label>
+        <p class="note">Play or pause leaves the playhead where playback stops. Stop, in the transport, the Playback menu or with a key set under Shortcuts, can return it.</p>
         <h4>Meters</h4>
         <div class="parts">
           <label class="check"><input type="checkbox" bind:checked={s.meters.peak} onchange={save} /> Peak bars</label>

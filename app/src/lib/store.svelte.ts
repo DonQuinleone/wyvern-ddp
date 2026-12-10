@@ -55,6 +55,8 @@ export interface Settings {
   snapToEdges: boolean;
   ripple: boolean;
   followPlayhead: boolean;
+  /** Stop puts the playhead back where playback started. */
+  returnOnStop: boolean;
   transitionPre: number;
   transitionPost: number;
   /** Measure the time before a transition from the pause start rather than from index 01. */
@@ -91,7 +93,8 @@ export interface Settings {
 }
 
 export const KEY_ACTIONS: { id: string; label: string; group: string; key: string }[] = [
-  { id: "play", label: "Play or stop", group: "Playback", key: " " },
+  { id: "play", label: "Play or pause", group: "Playback", key: " " },
+  { id: "stop", label: "Stop", group: "Playback", key: "" },
   { id: "play-track", label: "Play the selected track from its start", group: "Playback", key: "Enter" },
   { id: "prev-marker", label: "Previous marker", group: "Playback", key: "ArrowLeft" },
   { id: "next-marker", label: "Next marker", group: "Playback", key: "ArrowRight" },
@@ -166,6 +169,7 @@ export const defaultSettings = (): Settings => ({
   snapToEdges: true,
   ripple: false,
   followPlayhead: true,
+  returnOnStop: false,
   transitionPre: 5,
   transitionPost: 5,
   transitionCountPause: false,
@@ -532,6 +536,8 @@ class App {
   private pushTimer: ReturnType<typeof setTimeout> | undefined;
   private validateTimer: ReturnType<typeof setTimeout> | undefined;
   private noticeId = 0;
+  /** Where the last playback started, for Stop to return to. */
+  private playStart: number | null = null;
 
   get doc(): Doc | undefined {
     return this.docs[this.active];
@@ -563,9 +569,11 @@ class App {
     });
     await listen<Meters>("meters", (e) => {
       this.meters = e.payload;
+      // A reading sent before a stop reached the engine must not move the playhead after it.
+      const was = this.playing;
       this.playing = e.payload.playing;
       const d = this.doc;
-      if (d && e.payload.playing) d.playhead = e.payload.position;
+      if (d && e.payload.playing && was) d.playhead = e.payload.position;
     });
     api.setVolume(10 ** (this.settings.volumeDb / 20));
     api.setMeterReset(!this.settings.meters.keepIntegrated);
@@ -701,6 +709,7 @@ class App {
     const d = this.doc;
     if (!d) return;
     const start = from ?? d.playhead;
+    this.playStart = start;
     api.setLoop(d.cycle && d.loop ? d.loop : null);
     api.play(start, stopAt);
     this.playing = true;
@@ -709,6 +718,16 @@ class App {
   stop() {
     api.stop();
     this.playing = false;
+  }
+
+  /** Stops, and with the setting on goes back to where playback started. */
+  stopPlayback() {
+    this.stop();
+    const d = this.doc;
+    if (d && this.settings.returnOnStop && this.playStart != null) {
+      d.playhead = this.playStart;
+      api.seek(this.playStart);
+    }
   }
 
   toggleCycle() {

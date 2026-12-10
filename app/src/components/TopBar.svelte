@@ -53,9 +53,10 @@
 
   <div class="transport" data-tauri-drag-region>
     <button class="ghost icon" title="Previous marker{key('prev-marker')}" onclick={onprev}><Icon name="prev" /></button>
-    <button class="play" class:on={app.playing} title="Play or stop{key('play')}" onclick={() => app.toggle()}>
-      <Icon name={app.playing ? "stop" : "play"} />
+    <button class="play" class:on={app.playing} title="{app.playing ? 'Pause' : 'Play'}{key('play')}" onclick={() => app.toggle()}>
+      <Icon name={app.playing ? "pause" : "play"} />
     </button>
+    <button class="ghost icon" title="Stop{key('stop')}" onclick={() => app.stopPlayback()}><Icon name="stop" size={14} /></button>
     <button class="ghost icon" title="Next marker{key('next-marker')}" onclick={onnext}><Icon name="next" /></button>
     <button
       class="ghost icon"

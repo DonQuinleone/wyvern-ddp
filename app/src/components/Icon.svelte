@@ -3,6 +3,7 @@
   const paths: Record<string, string> = {
     play: "M5 3.5v9l8-4.5z",
     stop: "M4 4h8v8H4z",
+    pause: "M4.5 3.5h2.5v9H4.5zM9 3.5h2.5v9H9z",
     prev: "M4 3v10M13 3.5v9L6 8z",
     next: "M12 3v10M3 3.5v9L10 8z",
     cycle: "M3 8a5 5 0 0 1 8.5-3.5L13 6M13 8a5 5 0 0 1-8.5 3.5L3 10M13 3v3h-3M3 13v-3h3",
@@ -31,5 +32,5 @@
 </script>
 
 <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-  <path d={paths[name]} fill={name === "play" || name === "stop" ? "currentColor" : "none"} />
+  <path d={paths[name]} fill={["play", "stop", "pause"].includes(name) ? "currentColor" : "none"} />
 </svg>
