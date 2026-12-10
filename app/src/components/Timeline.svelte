@@ -759,7 +759,8 @@
         },
         { label: c.muted ? "Unmute clip" : "Mute clip", action: () => toggleMute(ids) },
         { label: "Edit fades…", action: () => app.editFades(c.id, fadeSideAt(c, h.part, sOf(x)) ?? (sOf(x) < c.position + c.length / 2 ? "in" : "out")) },
-        { label: "Reset gain and fades", action: () => resetLevel(ids) },
+        { label: "Reset gain", disabled: !d.project.clips.some((k) => ids.includes(k.id) && k.gain_db !== 0), action: () => resetGain(ids) },
+        { label: "Remove fades", disabled: !d.project.clips.some((k) => ids.includes(k.id) && (k.fade_in.length > 0 || k.fade_out.length > 0)), action: () => removeFades(ids) },
         { label: "Normalise…", action: () => (app.dialog = "normalize") },
         { sep: true },
         { label: "Move to the lane above", disabled: li <= 0, action: () => moveLane(ids, -1) },
@@ -887,11 +888,14 @@
     });
   }
 
-  export function resetLevel(ids: number[]) {
-    doc?.edit("Reset level", (p) => {
+  function resetGain(ids: number[]) {
+    doc?.edit("Reset gain", (p) => p.clips.forEach((c) => ids.includes(c.id) && (c.gain_db = 0)));
+  }
+
+  function removeFades(ids: number[]) {
+    doc?.edit("Remove fades", (p) => {
       for (const c of p.clips) {
         if (!ids.includes(c.id)) continue;
-        c.gain_db = 0;
         c.fade_in.length = 0;
         c.fade_out.length = 0;
       }
