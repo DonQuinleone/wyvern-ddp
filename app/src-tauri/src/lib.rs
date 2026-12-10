@@ -232,6 +232,7 @@ pub fn run() {
             commands::check_upc,
             commands::next_isrc,
             commands::waveform,
+            commands::wave_detail,
             commands::player_set_project,
             commands::player_play,
             commands::player_stop,

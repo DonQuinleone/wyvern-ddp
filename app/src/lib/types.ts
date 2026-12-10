@@ -50,10 +50,21 @@ export interface Lane {
   muted: boolean;
 }
 
-export type FadeCurve = "linear" | "equal-power" | "exponential" | "logarithmic" | "s-curve";
+export type FadeCurve =
+  | "linear"
+  | "equal-power"
+  | "exponential"
+  | "logarithmic"
+  | "s-curve"
+  | "cosine"
+  | "exponential-steep"
+  | "logarithmic-steep"
+  | "custom";
 export interface Fade {
   length: number;
   curve: FadeCurve;
+  /** Inner points of a custom curve as [time, gain] in 0..1, time from the silent end. */
+  points?: [number, number][];
 }
 
 export interface Clip {

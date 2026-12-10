@@ -21,6 +21,7 @@
   import VerifyReport from "./components/VerifyReport.svelte";
   import Analysis from "./components/Analysis.svelte";
   import Exports from "./components/Exports.svelte";
+  import FadeEditor from "./components/FadeEditor.svelte";
   import Icon from "./components/Icon.svelte";
   import type { Verification } from "./lib/types";
 
@@ -433,6 +434,8 @@
   <Shortcuts />
 {:else if app.dialog === "ddp"}
   <WriteDdp onreport={(r) => (report = r)} />
+{:else if app.dialog === "fades" && app.fades}
+  <FadeEditor />
 {:else if app.dialog === "normalize" || app.dialog === "peaks" || app.dialog === "pauses" || app.dialog === "clip"}
   <Analysis mode={app.dialog} onaddtrack={(f) => timeline.addTrackAt(f)} />
 {:else if app.dialog && (app.dialog.startsWith("export") || ["backup", "import-cue", "markers"].includes(app.dialog))}
