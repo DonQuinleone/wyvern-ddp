@@ -3,7 +3,8 @@
   import { open } from "@tauri-apps/plugin-dialog";
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
   import { api } from "../lib/api";
-  import { app, keepDisc } from "../lib/store.svelte";
+  import { app } from "../lib/store.svelte";
+  import { addTrack, deleteTracks, startsDisc } from "../lib/tracks";
   import { msf, SPF, RATE } from "../lib/time";
   import { trackColor } from "../lib/colors";
   import type { Clip } from "../lib/types";
@@ -14,6 +15,9 @@
   const FLAGS = 24;
   const TOP = RULER + FLAGS;
   const EDGE = 6;
+  // The clip gain line spans the inspector's range, top to bottom of the waveform area.
+  const GAIN_MAX = 24;
+  const GAIN_MIN = -60;
 
   let host: HTMLDivElement;
   let canvas: HTMLCanvasElement;
@@ -24,6 +28,8 @@
   const loading = new Set<string>();
   let hover = $state<string>("");
   let menu = $state<{ x: number; y: number; items: MenuItem[] } | null>(null);
+  /** The clip whose gain line is being dragged, for the readout. */
+  let gainDrag = $state<number | null>(null);
 
   const doc = $derived(app.doc);
   // Lanes share the available height, so a single-lane disc gets a tall, readable waveform.
@@ -53,6 +59,9 @@
   const xOf = (s: number) => (s - doc!.view.start) / doc!.view.spp;
   const sOf = (x: number) => doc!.view.start + x * doc!.view.spp;
   const laneY = (i: number) => TOP + i * LANE;
+  /** Height of the waveform area of a clip, below its 16-pixel header. */
+  const waveH = () => LANE - 9 - 18;
+  const gainY = (gain: number, top: number) => top + 16 + (waveH() * (GAIN_MAX - Math.max(GAIN_MIN, Math.min(GAIN_MAX, gain)))) / (GAIN_MAX - GAIN_MIN);
 
   function cssVar(name: string) {
     return getComputedStyle(host).getPropertyValue(name).trim();
@@ -199,7 +208,25 @@
         }
         g.stroke();
       }
+      // Gain line.
+      const gy = Math.round(gainY(clip.gain_db, y)) + 0.5;
+      g.fillStyle = gainDrag === clip.id ? c.accent : c.text;
+      g.globalAlpha = gainDrag === clip.id ? 1 : 0.3;
+      g.fillRect(x0, gy - 0.5, x1 - x0, 1);
       g.globalAlpha = 1;
+      if (gainDrag === clip.id) {
+        const text = `${clip.gain_db > 0 ? "+" : ""}${clip.gain_db.toFixed(1)} dB`;
+        g.font = "500 11px 'IBM Plex Mono'";
+        const tw = g.measureText(text).width + 10;
+        const tx = Math.max(x0, 0) + 7;
+        const ty = gy - 20 < y + 16 ? gy + 4 : gy - 20;
+        g.fillStyle = c.accent;
+        g.beginPath();
+        g.roundRect(tx, ty, tw, 16, 3);
+        g.fill();
+        g.fillStyle = "#11131a";
+        g.fillText(text, tx + 5, ty + 12);
+      }
       g.restore();
       // Clip header.
       g.fillStyle = muted ? c.faint : c.text;
@@ -363,6 +390,7 @@
     void doc?.selection;
     void doc?.loop;
     void doc?.cycle;
+    void gainDrag;
     void waveVersion;
     void width;
     void height;
@@ -411,7 +439,7 @@
   // Interaction.
 
   type Hit =
-    | { kind: "clip"; clip: Clip; part: "body" | "left" | "right" | "fade-in" | "fade-out" }
+    | { kind: "clip"; clip: Clip; part: "body" | "left" | "right" | "fade-in" | "fade-out" | "gain" }
     | { kind: "start" | "pregap"; track: number }
     | { kind: "index"; track: number; index: number }
     | { kind: "end" }
@@ -448,6 +476,7 @@
         if (Math.abs(x - (x0 + xOfLen(c.fade_in.length))) <= 7) return { kind: "clip", clip: c, part: "fade-in" };
         if (Math.abs(x - (x1 - xOfLen(c.fade_out.length))) <= 7) return { kind: "clip", clip: c, part: "fade-out" };
       }
+      if (x - x0 > EDGE && x1 - x > EDGE && Math.abs(y - gainY(c.gain_db, yTop)) <= 3) return { kind: "clip", clip: c, part: "gain" };
       if (x - x0 <= EDGE) return { kind: "clip", clip: c, part: "left" };
       if (x1 - x <= EDGE) return { kind: "clip", clip: c, part: "right" };
       return { kind: "clip", clip: c, part: "body" };
@@ -458,7 +487,7 @@
   function cursorFor(h: Hit): string {
     switch (h.kind) {
       case "clip":
-        return h.part === "body" ? "grab" : "ew-resize";
+        return h.part === "body" ? "grab" : h.part === "gain" ? "ns-resize" : "ew-resize";
       case "start":
       case "pregap":
       case "index":
@@ -517,11 +546,12 @@
     drag = { hit, x0: x, y0: y, s0: sOf(x), moved: false, orig: JSON.stringify(doc.snapshot), alt: e.altKey };
     if (hit.kind === "clip") {
       const ids = doc.selection.kind === "clips" ? doc.selection.ids : [];
-      if (e.shiftKey || e.metaKey) {
+      if ((e.shiftKey || e.metaKey) && hit.part !== "gain") {
         doc.selection = { kind: "clips", ids: ids.includes(hit.clip.id) ? ids.filter((i) => i !== hit.clip.id) : [...ids, hit.clip.id] };
       } else if (!ids.includes(hit.clip.id)) {
         doc.selection = { kind: "clips", ids: [hit.clip.id] };
       }
+      if (hit.part === "gain") gainDrag = hit.clip.id;
     } else if (hit.kind === "start" || hit.kind === "pregap" || hit.kind === "index") {
       doc.selection = { kind: "track", index: hit.track };
       doc.rows = [hit.track];
@@ -595,6 +625,10 @@
             const d = end - (o.position + o.length);
             for (const oc of orig.clips) if (oc.id !== c.id && oc.position >= o.position + o.length) p.clips.find((k) => k.id === oc.id)!.position = oc.position + d;
           }
+        } else if (h.part === "gain") {
+          // Shift gives a tenth of a dB per pixel for fine changes.
+          const perPx = e.shiftKey ? 0.1 : (GAIN_MAX - GAIN_MIN) / waveH();
+          c.gain_db = Math.round(Math.max(GAIN_MIN, Math.min(GAIN_MAX, o.gain_db - (y - drag.y0) * perPx)) * 10) / 10;
         } else if (h.part === "fade-in") {
           c.fade_in.length = Math.max(0, Math.min(c.length - c.fade_out.length, Math.round(o.fade_in.length + ds)));
         } else {
@@ -649,6 +683,7 @@
   function onUp(e: PointerEvent) {
     if (!doc || !drag) return;
     canvas.releasePointerCapture(e.pointerId);
+    gainDrag = null;
     if (drag.moved && drag.hit.kind !== "ruler" && drag.hit.kind !== "lane" && drag.hit.kind !== "flags") {
       doc.canUndo = true;
       doc.project.tracks.sort((a, b) => a.start - b.start);
@@ -703,33 +738,10 @@
   }
 
   export function addTrackAt(frame: number) {
-    if (!doc) return;
-    const p = doc.project;
-    if (p.tracks.some((t) => t.start === frame || t.pregap === frame)) return;
-    doc.edit("Add track", (p) => {
-      const id = p.next_id++;
-      const first = p.tracks.length === 0 || frame < p.tracks[0].start;
-      p.tracks.push({
-        id,
-        pregap: first ? 0 : null,
-        start: first ? Math.max(150, frame) : frame,
-        indexes: [],
-        text: { title: "", performer: "", songwriter: "", composer: "", arranger: "", message: "" },
-        isrc: "",
-        copy_permitted: false,
-        pre_emphasis: false,
-      });
-      p.tracks.sort((a, b) => a.start - b.start);
-      // Subindexes past the new track's start now belong to it.
-      for (let i = 0; i + 1 < p.tracks.length; i++) {
-        const nextStart = p.tracks[i + 1].pregap ?? p.tracks[i + 1].start;
-        const moved = p.tracks[i].indexes.filter((ix) => ix >= nextStart);
-        p.tracks[i].indexes = p.tracks[i].indexes.filter((ix) => ix < nextStart);
-        p.tracks[i + 1].indexes = [...moved.filter((ix) => ix > p.tracks[i + 1].start), ...p.tracks[i + 1].indexes].sort((a, b) => a - b);
-      }
-      if (p.end <= frame) p.end = frame + 300;
-    });
-    doc.selection = { kind: "track", index: doc.project.tracks.findIndex((t) => t.start === Math.max(frame, 0) || t.start === Math.max(150, frame)) };
+    if (!doc || doc.project.tracks.some((t) => t.start === frame || t.pregap === frame)) return;
+    let index = -1;
+    doc.edit("Add track", (p) => (index = addTrack(p, frame)));
+    doc.selection = { kind: "track", index };
   }
 
   function onContext(e: MouseEvent) {
@@ -757,7 +769,7 @@
         { label: "Join with the previous CD", disabled: k === 0, action: () => d.joinDisc(k) },
         { label: "Join with the next CD", disabled: k + 1 >= d.discCount, action: () => d.joinDisc(k + 1) },
         { sep: true },
-        { label: "Delete track marker", action: () => deleteTrack(i) },
+        { label: "Delete track marker", disabled: d.isDiscFirst(i), action: () => deleteTrack(i) },
       ];
     } else if (h.kind === "index") {
       items = [
@@ -781,7 +793,8 @@
         },
         { label: c.muted ? "Unmute clip" : "Mute clip", action: () => toggleMute(ids) },
         { label: "Edit fades…", action: () => app.editFades(c.id, fadeSideAt(c, h.part, sOf(x)) ?? (sOf(x) < c.position + c.length / 2 ? "in" : "out")) },
-        { label: "Reset gain and fades", action: () => resetLevel(ids) },
+        { label: "Reset gain", disabled: !d.project.clips.some((k) => ids.includes(k.id) && k.gain_db !== 0), action: () => resetGain(ids) },
+        { label: "Remove fades", disabled: !d.project.clips.some((k) => ids.includes(k.id) && (k.fade_in.length > 0 || k.fade_out.length > 0)), action: () => removeFades(ids) },
         { label: "Normalise…", action: () => (app.dialog = "normalize") },
         { sep: true },
         { label: "Move to the lane above", disabled: li <= 0, action: () => moveLane(ids, -1) },
@@ -801,10 +814,54 @@
         { label: "Add index here", disabled: d.trackAt(at) < 0, action: () => addIndexAt(at) },
         { label: "Move end of disc here", action: () => d.edit("Move end", (p) => (p.end = Math.max(at, 1))) },
         { sep: true },
-        { label: "Add lane", action: () => d.edit("Add lane", (p) => p.lanes.push({ id: p.next_id++, name: String(p.lanes.length + 1), muted: false })) },
+        ...laneItems(h.kind === "lane" ? h.lane : -1),
       ];
     }
     menu = { x: e.clientX, y: e.clientY, items };
+  }
+
+  /** Menu items for lane li, or only Add lane when the click is on no lane. */
+  function laneItems(li: number): MenuItem[] {
+    const d = doc!;
+    const lane = d.project.lanes[li];
+    const add: MenuItem = { label: "Add lane", action: () => d.edit("Add lane", (p) => p.lanes.push({ id: p.next_id++, name: String(p.lanes.length + 1), muted: false })) };
+    if (!lane) return [add];
+    return [
+      { label: lane.muted ? "Unmute lane" : "Mute lane", action: () => d.edit("Mute lane", (p) => (p.lanes[li].muted = !lane.muted)) },
+      add,
+      { label: "Remove lane", disabled: d.project.lanes.length < 2, action: () => removeLane(lane.id) },
+    ];
+  }
+
+  function laneMenu(e: MouseEvent, li: number) {
+    e.preventDefault();
+    e.stopPropagation();
+    menu = { x: e.clientX, y: e.clientY, items: laneItems(li) };
+  }
+
+  /** Removes a lane, asking first when it holds clips, which go with it. */
+  async function removeLane(id: number) {
+    if (!doc) return;
+    const d = doc;
+    const n = d.project.clips.filter((c) => c.lane === id).length;
+    if (n) {
+      const a = await app.choose({
+        title: "Remove lane",
+        message: [`This lane holds ${n === 1 ? "a clip" : `${n} clips`}. Removing the lane deletes ${n === 1 ? "it" : "them"} too.`],
+        choices: [
+          { id: "keep", label: "Cancel" },
+          { id: "remove", label: n === 1 ? "Remove lane and clip" : "Remove lane and clips", primary: true },
+        ],
+      });
+      if (a?.id !== "remove") return;
+    }
+    d.edit("Remove lane", (p) => {
+      if (p.lanes.length < 2) return;
+      p.clips = p.clips.filter((c) => c.lane !== id);
+      p.lanes = p.lanes.filter((l) => l.id !== id);
+      p.sources = p.sources.filter((s) => p.clips.some((c) => c.source === s.id));
+    });
+    if (n) d.selection = { kind: "none" };
   }
 
   export function addIndexAt(frame: number) {
@@ -821,12 +878,11 @@
 
   export function deleteTrack(i: number) {
     if (!doc) return;
-    doc.edit("Delete track", (p) => {
-      keepDisc(p, i);
-      const [gone] = p.tracks.splice(i, 1);
-      if (i > 0) p.tracks[i - 1].indexes.push(gone.start, ...gone.indexes);
-      if (i === 0 && p.tracks[0]) p.tracks[0].pregap = 0;
-    });
+    if (doc.isDiscFirst(i)) {
+      app.notify("info", "The first track of a CD cannot be deleted.");
+      return;
+    }
+    doc.edit("Delete track", (p) => deleteTracks(p, [i]));
     doc.selection = { kind: "none" };
   }
 
@@ -839,7 +895,7 @@
           const f0 = Math.floor(g.position / SPF) - 75;
           const f1 = Math.ceil((g.position + g.length) / SPF);
           const inside = (f: number) => f >= f0 && f < f1;
-          const kept = p.tracks.filter((t, i) => i === 0 || !inside(t.start));
+          const kept = p.tracks.filter((t, i) => startsDisc(p, i) || !inside(t.start));
           if (kept.length) p.tracks = kept;
           for (const t of p.tracks) t.indexes = t.indexes.filter((x) => !inside(x));
         }
@@ -856,7 +912,7 @@
           const f1 = Math.round(to / SPF);
           const by = f1 - f0;
           const inside = (f: number) => f >= f0 && f < f1;
-          const kept = p.tracks.filter((t, i) => i === 0 || !inside(t.start));
+          const kept = p.tracks.filter((t, i) => startsDisc(p, i) || !inside(t.start));
           if (kept.length) p.tracks = kept;
           for (const t of p.tracks) t.indexes = t.indexes.filter((x) => !inside(x));
           for (const c of p.clips) if (c.lane === g.lane && c.position >= to) c.position -= by * SPF;
@@ -910,11 +966,14 @@
     });
   }
 
-  export function resetLevel(ids: number[]) {
-    doc?.edit("Reset level", (p) => {
+  function resetGain(ids: number[]) {
+    doc?.edit("Reset gain", (p) => p.clips.forEach((c) => ids.includes(c.id) && (c.gain_db = 0)));
+  }
+
+  function removeFades(ids: number[]) {
+    doc?.edit("Remove fades", (p) => {
       for (const c of p.clips) {
         if (!ids.includes(c.id)) continue;
-        c.gain_db = 0;
         c.fade_in.length = 0;
         c.fade_out.length = 0;
       }
@@ -1036,7 +1095,8 @@
         class:on={lane.muted}
         style:top="{TOP + i * LANE + 8}px"
         title={lane.muted ? "Unmute lane" : "Mute lane"}
-        onclick={() => doc.edit("Mute lane", (p) => (p.lanes[i].muted = !p.lanes[i].muted))}>M</button
+        onclick={() => doc.edit("Mute lane", (p) => (p.lanes[i].muted = !p.lanes[i].muted))}
+        oncontextmenu={(e) => laneMenu(e, i)}>M</button
       >
     {/each}
     {#if doc.project.clips.length === 0}

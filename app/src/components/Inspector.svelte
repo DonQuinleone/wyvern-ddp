@@ -235,7 +235,7 @@
       onblur={(e) => e.currentTarget.value.trim() !== (album.year ?? "") && albumEdit("Year", (a) => (a.year = e.currentTarget.value.trim()))} /></label>
     <label>Master ID <input value={album.master_id} maxlength="48" placeholder="Written into the DDP identifier"
       onblur={(e) => e.currentTarget.value !== album.master_id && albumEdit("Master ID", (a) => (a.master_id = e.currentTarget.value))} /></label>
-    <div class="cover">
+    <div class="cover" data-cover-drop={dk} title="Choose a JPEG or PNG picture, or drop one here">
       <span>Cover picture</span>
       {#if album.cover}
         <span class="path" title={album.cover}>{album.cover.split(/[\\/]/).pop()}</span>

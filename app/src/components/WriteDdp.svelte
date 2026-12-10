@@ -69,6 +69,7 @@
         }
       }
       app.dialog = null;
+      app.ddpWritten(chosen[0]);
       const ok = results.every((r) => r.result.ok);
       const shown = results.length === 1 ? results[0].dir.split("/").pop() : `${results.length} DDP images`;
       if (s.verifyAfterWrite || !ok) onreport({ title: results.length === 1 ? "DDP image written" : "DDP images written", ...merge(results), dir: results.length === 1 ? results[0].dir : base });

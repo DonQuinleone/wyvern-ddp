@@ -90,6 +90,8 @@
             <option value="clock">Clock time (h:mm:ss.ms)</option>
           </select>
         </label>
+        <label class="check"><input type="checkbox" bind:checked={s.discRemaining} onchange={save} /> Show the time left on the CD (or click the time)</label>
+        <label class="check"><input type="checkbox" bind:checked={s.trackRemaining} onchange={save} /> Show the time left in the track (or click the track time)</label>
         <h4>Editing</h4>
         <label class="check"><input type="checkbox" bind:checked={s.snapToFrames} onchange={save} /> Snap edits to CD frames (1/75 s)</label>
         <label class="check"><input type="checkbox" bind:checked={s.snapToEdges} onchange={save} /> Snap to clip edges, markers and the playhead</label>
@@ -131,16 +133,59 @@
             {#each devices as d (d)}<option value={d}>{d}</option>{/each}
           </select>
         </label>
-        <label class="row">Transition preview <span class="pair">
-          <input type="number" min="1" max="30" bind:value={s.transitionPre} onchange={save} /> s before,
-          <input type="number" min="1" max="30" bind:value={s.transitionPost} onchange={save} /> s after</span>
+        <label class="row">Sample rate
+          <select bind:value={s.outputRate} onchange={() => { app.applyOutput(); save(); }}>
+            <option value="project">Project rate, when the device can play it</option>
+            <option value="device">The device's own rate</option>
+          </select>
         </label>
+        <label class="row">Buffer size
+          <select bind:value={s.bufferSize} onchange={() => { app.applyOutput(); save(); }}>
+            <option value={null}>The device's default</option>
+            {#each [64, 128, 256, 512, 1024, 2048, 4096] as n (n)}<option value={n}>{n} frames</option>{/each}
+          </select>
+        </label>
+        <p class="note">Wyvern resamples playback when the device runs at another rate. A size the device refuses falls back to its default. Smaller buffers respond sooner but may crackle.</p>
+        <h4>Transition preview</h4>
+        <label class="row">Play <span class="pair">
+          <input type="number" min="1" max="30" bind:value={s.transitionPre} onchange={save} /> s before,
+          <input type="number" min="1" max="30" bind:value={s.transitionPost} onchange={save} /> s after the track starts</span>
+        </label>
+        <label class="check"><input type="checkbox" bind:checked={s.transitionCountPause} onchange={save} /> Count the pause in the times</label>
+        <p class="note">Off: both times are measured from index 01. On: the time before is measured from the start of the pause, so the whole pause plays.</p>
         <label class="check"><input type="checkbox" bind:checked={s.followPlayhead} onchange={save} /> Scroll the timeline to follow playback</label>
+        <label class="check"><input type="checkbox" bind:checked={s.returnOnStop} onchange={save} /> Return to where playback started when stopping</label>
+        <p class="note">Play or pause leaves the playhead where playback stops. Stop, in the transport, the Playback menu or with a key set under Shortcuts, can return it.</p>
+        <h4>Meters</h4>
+        <div class="parts">
+          <label class="check"><input type="checkbox" bind:checked={s.meters.peak} onchange={save} /> Peak bars</label>
+          <label class="check"><input type="checkbox" bind:checked={s.meters.hold} onchange={save} disabled={!s.meters.peak} /> Peak hold</label>
+          <label class="check"><input type="checkbox" bind:checked={s.meters.ebu} onchange={save} /> EBU R128 loudness</label>
+          <label class="check"><input type="checkbox" bind:checked={s.meters.lra} onchange={save} /> Loudness range</label>
+          <label class="check"><input type="checkbox" bind:checked={s.meters.gonio} onchange={save} /> Goniometer</label>
+          <label class="check"><input type="checkbox" bind:checked={s.meters.correlation} onchange={save} /> Correlation</label>
+        </div>
+        <label class="row">Peak hold time <span class="pair"><input type="number" min="0.5" max="30" step="0.5" bind:value={s.meters.holdSeconds} onchange={save} disabled={!s.meters.peak || !s.meters.hold} /> s</span></label>
+        <label class="row">EBU R128 scale
+          <select bind:value={s.meters.ebuScale} onchange={save} disabled={!s.meters.ebu}>
+            <option value={9}>EBU +9 (-41 to -14 LUFS)</option>
+            <option value={18}>EBU +18 (-59 to -5 LUFS)</option>
+          </select>
+        </label>
+        <label class="check"><input type="checkbox" bind:checked={s.meters.keepIntegrated} onchange={() => { api.setMeterReset(!s.meters.keepIntegrated); save(); }} /> Keep integrated loudness running across stops</label>
+        <p class="note">Off: integrated loudness, loudness range and the true-peak maximum start again each time playback starts. Either way, Reset meters starts them again.</p>
+        <h4>Cycle</h4>
+        <label class="check"><input type="checkbox" bind:checked={s.autoCycle} onchange={save} /> With no range set on the ruler, cycle around the playhead</label>
+        <label class="row">Range <span class="pair">
+          <input type="number" min="1" max="60" bind:value={s.autoCycleBefore} onchange={save} disabled={!s.autoCycle} /> s before,
+          <input type="number" min="1" max="60" bind:value={s.autoCycleAfter} onchange={save} disabled={!s.autoCycle} /> s after the playhead</span>
+        </label>
       {:else if tab === "ddp"}
         <p class="note">The checksum file name, UPC repetition and PQ notes are project settings (File, Project Settings).</p>
         <label class="check"><input type="checkbox" bind:checked={s.verifyAfterWrite} onchange={save} /> Verify the image after writing it</label>
         <label class="check"><input type="checkbox" bind:checked={s.pqSheetAfterWrite} onchange={save} /> Save a PQ sheet PDF beside the image</label>
         <label class="check"><input type="checkbox" bind:checked={s.zipAfterWrite} onchange={save} /> Also pack the image into a ZIP file</label>
+        <label class="check"><input type="checkbox" bind:checked={s.playAfterWrite} onchange={save} /> Start playback from the start of the disc when the image is written</label>
         <h4>PQ sheet</h4>
         <label class="row">Prepared by <input bind:value={s.createdBy} onchange={save} placeholder="Studio or engineer" /></label>
         <div class="row">Logo
@@ -198,6 +243,11 @@
   .key.capturing {
     border-color: var(--accent);
     color: var(--accent);
+  }
+  .parts {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px 16px;
   }
   .path {
     color: var(--text);

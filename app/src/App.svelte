@@ -6,7 +6,7 @@
   import { ask, open, save } from "@tauri-apps/plugin-dialog";
   import { api } from "./lib/api";
   import { exportsApi } from "./lib/exports";
-  import { app, KEY_ACTIONS, type Doc } from "./lib/store.svelte";
+  import { app, KEY_ACTIONS, keyName, type Doc } from "./lib/store.svelte";
   import { SPF } from "./lib/time";
   import TopBar from "./components/TopBar.svelte";
   import DiscStrip from "./components/DiscStrip.svelte";
@@ -30,11 +30,15 @@
   import { khz, PROJECT_RATES, type Verification } from "./lib/types";
 
   const AUDIO = ["wav", "wave", "aif", "aiff", "aifc", "flac", "mp3", "ogg", "oga"];
+  const PICTURES = ["jpg", "jpeg", "png"];
+  const isPicture = (p: string) => PICTURES.includes(p.split(".").pop()!.toLowerCase());
   let timeline: Timeline;
-  let dropping = $state(false);
+  /** What a drag over the window would do if dropped there. */
+  let dropping = $state<"audio" | "cover" | null>(null);
   let split = $state(Number(localStorage.getItem("split") ?? 0.48));
   let report = $state<{ title: string; result: Verification; dir: string } | null>(null);
   const doc = $derived(app.doc);
+  const keyHint = (id: string) => (app.settings.keys[id] ? ` (${keyName(app.settings.keys[id])})` : "");
 
   $effect(() => {
     document.documentElement.dataset.theme = app.theme;
@@ -243,6 +247,19 @@
     }
   }
 
+  async function chooseCover() {
+    if (!doc) return;
+    const f = await open({ filters: [{ name: "Pictures", extensions: PICTURES }] });
+    if (f) doc.setCover(f as string, doc.albumDisc);
+  }
+
+  /** The CD whose cover area is under a drop position, or null. */
+  function coverAt(pos: { x: number; y: number }): number | null {
+    const dpr = window.devicePixelRatio || 1;
+    const el = document.elementFromPoint(pos.x / dpr, pos.y / dpr)?.closest<HTMLElement>("[data-cover-drop]");
+    return el ? Number(el.dataset.coverDrop) : null;
+  }
+
   function markers() {
     return doc ? doc.markers().map((f) => f * SPF) : [];
   }
@@ -309,6 +326,7 @@
     "import-audio": () => addAudio(),
     "import-ddp": () => openDdp(),
     "import-cue": () => (app.dialog = "import-cue"),
+    "set-cover": () => chooseCover(),
     markers: () => (app.dialog = "markers"),
     "write-ddp": () => (app.dialog = "ddp"),
     "verify-ddp": () => verifyDdp(),
@@ -331,13 +349,16 @@
     "find-peaks": () => (app.dialog = "peaks"),
     pauses: () => (app.dialog = "pauses"),
     play: () => app.toggle(),
+    stop: () => app.stopPlayback(),
     "prev-marker": prevMarker,
     "next-marker": nextMarker,
-    cycle: () => doc && (doc.cycle = !doc.cycle),
+    cycle: () => app.toggleCycle(),
     transition: () => doc?.selection.kind === "track" && app.previewTransition(doc.selection.index),
     "zoom-in": () => timeline.zoom(0.6),
     "zoom-out": () => timeline.zoom(1 / 0.6),
     "zoom-fit": () => timeline.zoomFit(),
+    "wave-taller": () => doc && (doc.view.amp = Math.min(16, doc.view.amp * 1.5)),
+    "wave-shorter": () => doc && (doc.view.amp = Math.max(0.25, doc.view.amp / 1.5)),
     theme: () => {
       app.settings.theme = app.theme === "dark" ? "light" : "dark";
       app.saveSettings();
@@ -362,6 +383,7 @@
     if (!doc) return;
     const actions: Record<string, () => void> = {
       play: () => app.toggle(),
+      stop: commands.stop,
       "play-track": () => app.play(doc.selection.kind === "track" ? doc.project.tracks[doc.selection.index].start * SPF : 0),
       "prev-marker": prevMarker,
       "next-marker": nextMarker,
@@ -375,8 +397,8 @@
       delete: () => deleteSelection(e),
       mute: () => doc.selection.kind === "clips" && timeline.toggleMute(doc.selection.ids),
       "track-end": () => endTrackAt(Math.round(doc.playhead / SPF)),
-      "wave-taller": () => (doc.view.amp = Math.min(16, doc.view.amp * 1.5)),
-      "wave-shorter": () => (doc.view.amp = Math.max(0.25, doc.view.amp / 1.5)),
+      "wave-taller": commands["wave-taller"],
+      "wave-shorter": commands["wave-shorter"],
       "nudge-left": () => timeline.nudge(e.shiftKey ? -75 : -1),
       "nudge-right": () => timeline.nudge(e.shiftKey ? 75 : 1),
       deselect: () => (doc.selection = { kind: "none" }),
@@ -433,13 +455,18 @@
     getCurrentWebview()
       .onDragDropEvent((e) => {
         const t = e.payload.type;
-        if (t === "enter" || t === "over") dropping = true;
-        else if (t === "leave") dropping = false;
+        if (t === "enter" || t === "over") dropping = coverAt(e.payload.position) != null ? "cover" : "audio";
+        else if (t === "leave") dropping = null;
         else if (t === "drop") {
-          dropping = false;
+          dropping = null;
           const paths = e.payload.paths;
           const project = paths.find((p) => p.endsWith(".wyvern"));
-          if (project) openProject(project);
+          const picture = paths.find(isPicture);
+          const disc = coverAt(e.payload.position);
+          if (picture && disc != null) app.doc?.setCover(picture, disc);
+          else if (project) openProject(project);
+          else if (picture && !paths.some((p) => AUDIO.includes(p.split(".").pop()!.toLowerCase())))
+            app.notify("info", "To use a picture as the cover, drop it on the cover picture in the disc details, or choose File, Set Cover Picture.");
           else addAudio(paths);
         }
       })
@@ -485,6 +512,9 @@
           <button class="ghost icon" title="Zoom in" onclick={commands["zoom-in"]}><Icon name="zoomin" /></button>
           <button class="ghost icon" title="Zoom to fit" onclick={commands["zoom-fit"]}><Icon name="fit" /></button>
           <span class="sep"></span>
+          <button class="ghost icon" title="Shorter waveforms{keyHint('wave-shorter')}" onclick={commands["wave-shorter"]}><Icon name="shorter" /></button>
+          <button class="ghost icon" title="Taller waveforms{keyHint('wave-taller')}" onclick={commands["wave-taller"]}><Icon name="taller" /></button>
+          <span class="sep"></span>
           <button class="primary" onclick={() => (app.dialog = "ddp")} disabled={!doc?.project.tracks.length}><Icon name="disc" size={14} /> Write DDP</button>
         </div>
         <Timeline bind:this={timeline} />
@@ -504,7 +534,7 @@
 </div>
 
 {#if dropping}
-  <div class="drop"><p>Drop to add audio, or a .wyvern file to open it</p></div>
+  <div class="drop"><p>{dropping === "cover" ? "Drop a JPEG or PNG picture to use it as the cover" : "Drop to add audio, or a .wyvern file to open it"}</p></div>
 {/if}
 
 {#if app.progress}

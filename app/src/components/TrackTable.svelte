@@ -1,6 +1,7 @@
 <script lang="ts">
   import { api } from "../lib/api";
-  import { app, discAlbum, keepDisc } from "../lib/store.svelte";
+  import { app, discAlbum } from "../lib/store.svelte";
+  import { deleteTracks } from "../lib/tracks";
   import { msf, parseMsf, SPF } from "../lib/time";
   import { trackColor } from "../lib/colors";
   import type { TextKey } from "../lib/types";
@@ -124,6 +125,33 @@
     });
   }
 
+  /** Moves the end of CD k: the lead-out of the last CD, or the start of the next CD's pause. */
+  function commitEnd(k: number, text: string, input: HTMLInputElement) {
+    if (!doc) return;
+    const o = doc.discStart(k);
+    const cur = doc.discEnd(k);
+    const parsed = parseMsf(text);
+    if (parsed == null) {
+      input.value = msf(cur - o);
+      return;
+    }
+    const f = parsed + o;
+    const last = doc.discTracks(k)[1];
+    const lt = doc.project.tracks[last - 1];
+    const next = doc.project.tracks[last];
+    const lo = Math.max(lt.start, ...lt.indexes) + 1;
+    // The next CD keeps the 2-second pause its first track needs.
+    const hi = next ? Math.max(lo, next.start - 150) : Infinity;
+    const nf = Math.max(lo, Math.min(hi, f));
+    if (nf !== f) app.notify("info", `The end of the CD was kept ${nf === lo ? "after its last marker" : "2 seconds before the next CD's first track"}, at ${msf(nf - o)}.`);
+    input.value = msf(nf - o);
+    if (nf === cur) return;
+    doc.edit("Move end", (p) => {
+      if (next) p.tracks[last].pregap = nf;
+      else p.end = nf;
+    });
+  }
+
   function commitPause(i: number, text: string, input: HTMLInputElement) {
     if (!doc) return;
     const t = doc.project.tracks[i];
@@ -165,7 +193,7 @@
       const col = [...cell.parentElement!.children].indexOf(cell);
       let row = cell.parentElement as HTMLElement | null;
       do row = (e.key === "ArrowDown" ? row?.nextElementSibling : row?.previousElementSibling) as HTMLElement | null;
-      while (row && !row.classList.contains("track") && !row.classList.contains("album"));
+      while (row && !["track", "album", "end"].some((c) => row!.classList.contains(c)));
       const next = row?.children[col]?.querySelector("input");
       if (next) {
         e.preventDefault();
@@ -244,8 +272,8 @@
       items.push({ label: `Copy ${col} to the tracks below`, action: () => copyDown(i, col as TextKey) });
     }
     items.push(
-      { label: "Shift CD-Text up", disabled: rows.some((r) => r === 0), action: () => d.shiftText(rows, -1, TEXT) },
-      { label: "Shift CD-Text down", disabled: rows.some((r) => r === d.project.tracks.length - 1), action: () => d.shiftText(rows, 1, TEXT) },
+      { label: "Shift CD-Text and ISRC up", disabled: rows.some((r) => r === 0), action: () => d.shiftText(rows, -1, TEXT) },
+      { label: "Shift CD-Text and ISRC down", disabled: rows.some((r) => r === d.project.tracks.length - 1), action: () => d.shiftText(rows, 1, TEXT) },
       { sep: true },
       { label: "Add index at playhead", action: () => onaddindex(Math.round(d.playhead / SPF)) },
       { label: "Copy permitted", action: () => d.edit("Copy flag", (p) => rows.forEach((r) => (p.tracks[r].copy_permitted = !t.copy_permitted))) },
@@ -257,14 +285,10 @@
       { sep: true },
       {
         label: rows.length > 1 ? `Delete ${rows.length} track markers` : "Delete track marker",
+        disabled: rows.some((r) => d.isDiscFirst(r)),
         action: () =>
           d.edit("Delete track", (p) => {
-            for (const r of [...rows].sort((a, b) => b - a)) {
-              keepDisc(p, r);
-              const [gone] = p.tracks.splice(r, 1);
-              if (r > 0) p.tracks[r - 1].indexes.push(gone.start, ...gone.indexes);
-            }
-            if (p.tracks[0]) p.tracks[0].pregap = 0;
+            deleteTracks(p, rows);
             d.rows = [];
           }),
       },
@@ -272,19 +296,65 @@
     menu = { x: e.clientX, y: e.clientY, items };
   }
 
+  /** A cell's value as text, as the table shows it. */
+  function cellText(i: number, key: string): string {
+    const t = doc!.project.tracks[i];
+    switch (key) {
+      case "start":
+        return msf(t.start - origin(i));
+      case "pregap":
+        return msf(pauseOf(i));
+      case "length":
+        return msf(doc!.trackEnd(i) - t.start);
+      case "isrc":
+        return t.isrc;
+      case "flags":
+        return [t.copy_permitted && "Copy", t.pre_emphasis && "Emph"].filter(Boolean).join(", ");
+      default:
+        return t.text[key as TextKey] ?? "";
+    }
+  }
+
+  /** Copies a column with the track numbers as tab-separated lines, ready to paste into a spreadsheet. */
+  async function copyColumn(key: string, label: string) {
+    if (!doc) return;
+    const d = doc;
+    const multi = d.discCount > 1;
+    const clean = (v: string) => v.replace(/[\t\r\n]+/g, " ");
+    const lines = [[...(multi ? ["CD"] : []), "#", label].join("\t")];
+    d.project.tracks.forEach((_, i) => lines.push([...(multi ? [d.discOf(i) + 1] : []), d.trackNo(i), clean(cellText(i, key))].join("\t")));
+    const text = lines.join("\n");
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const area = document.createElement("textarea");
+      area.value = text;
+      document.body.append(area);
+      area.select();
+      document.execCommand("copy");
+      area.remove();
+    }
+    app.notify("ok", `Copied the ${label} column.`);
+  }
+
   function headerMenu(e: MouseEvent) {
     e.preventDefault();
+    const key = (e.target as HTMLElement).closest("th")?.className.split(" ")[0];
+    const col = doc!.columnOrder.find((c) => c.key === key);
     menu = {
       x: e.clientX,
       y: e.clientY,
-      items: doc!.columnOrder.map((c) => ({
-        label: `${doc!.columns[c.key] ? "✓ " : "   "}${c.label}`,
-        disabled: c.key === "title",
-        action: () => {
-          const on = !doc!.columns[c.key];
-          doc!.edit(on ? "Show column" : "Hide column", (p) => (p.settings.columns[c.key] = on));
-        },
-      })),
+      items: [
+        ...(col ? [{ label: "Copy column", disabled: !doc!.project.tracks.length, action: () => copyColumn(col.key, col.label) }, { sep: true as const }] : []),
+        ...doc!.columnOrder.map((c) => ({
+          label: `${doc!.columns[c.key] ? "✓ " : "   "}${c.label}`,
+          disabled: c.key === "title",
+          action: () => {
+            const on = !doc!.columns[c.key];
+            doc!.edit(on ? "Show column" : "Hide column", (p) => (p.settings.columns[c.key] = on));
+          },
+        })),
+      ],
     };
   }
 </script>
@@ -456,6 +526,27 @@
               </tr>
             {/each}
           {/each}
+          {#if last > first}
+            {@const end = msf(doc.discEnd(k) - doc.discStart(k))}
+            <tr class="end">
+              <td class="num"><span class="sub">End</span></td>
+              {#each cols as c (c.key)}
+                <td class={c.key}>
+                  {#if c.key === "start" || (c.key === "title" && !doc.columns.start)}
+                    <input
+                      class="mono"
+                      value={end}
+                      title="Where the CD ends (its lead-out), in minutes:seconds:frames"
+                      onblur={(e) => commitEnd(k, e.currentTarget.value, e.currentTarget)}
+                      onkeydown={(e) => key(e, end)}
+                    />
+                  {:else if c.key === "title"}
+                    <span class="ro sublabel">{discs.length > 1 ? `End of CD ${k + 1}` : "End of the disc"}</span>
+                  {/if}
+                </td>
+              {/each}
+            </tr>
+          {/if}
         {/each}
       </tbody>
     </table>
@@ -594,7 +685,8 @@
     background: color-mix(in srgb, var(--panel) 70%, transparent);
     border-bottom: 1px solid var(--line);
   }
-  tr.index td {
+  tr.index td,
+  tr.end td {
     height: 26px;
   }
   tr.discrow td {

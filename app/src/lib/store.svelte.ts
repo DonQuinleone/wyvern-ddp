@@ -1,6 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { api, type UpdateCheck } from "./api";
-import { SPF } from "./time";
+import { RATE, roundToFrame, SPF } from "./time";
 import type { Album, ImportOptions, Issue, Meters, Project, ProjectSettings, TextKey } from "./types";
 import { emptyProject, defaultProjectSettings } from "./types";
 
@@ -9,6 +9,33 @@ export type MarkerChoice = "ask" | "always" | "never";
 
 /** Title clean-up and mono handling; the spacing half of ImportOptions lives in ProjectSettings. */
 export type TitleOptions = Pick<ImportOptions, "titles_from_filenames" | "remove_leading_numbers" | "underscores_to_spaces" | "title_case" | "mono">;
+
+export interface MeterSettings {
+  peak: boolean;
+  hold: boolean;
+  /** Momentary, short-term and integrated loudness. */
+  ebu: boolean;
+  lra: boolean;
+  gonio: boolean;
+  correlation: boolean;
+  holdSeconds: number;
+  /** EBU R128 bar scale: +9 or +18 LU around the -23 LUFS target. */
+  ebuScale: 9 | 18;
+  /** Keep integrated loudness running across stops instead of restarting it on play. */
+  keepIntegrated: boolean;
+}
+
+export const defaultMeters = (): MeterSettings => ({
+  peak: true,
+  hold: true,
+  ebu: true,
+  lra: true,
+  gonio: true,
+  correlation: true,
+  holdSeconds: 2,
+  ebuScale: 18,
+  keepIntegrated: false,
+});
 
 export interface Settings {
   theme: Theme;
@@ -20,26 +47,42 @@ export interface Settings {
   projectDefaults: ProjectSettings;
   volumeDb: number;
   device: string | null;
+  /** Open the device at the project rate when it can play it, or always at its own default rate. */
+  outputRate: "project" | "device";
+  /** Frames per audio callback; null leaves it to the device. */
+  bufferSize: number | null;
   snapToFrames: boolean;
   snapToEdges: boolean;
   ripple: boolean;
   followPlayhead: boolean;
+  /** Stop puts the playhead back where playback started. */
+  returnOnStop: boolean;
   transitionPre: number;
   transitionPost: number;
+  /** Measure the time before a transition from the pause start rather than from index 01. */
+  transitionCountPause: boolean;
   /** Seconds played either side of a fade when auditioning it in the fade editor. */
   fadePre: number;
   fadePost: number;
+  /** Turning on cycle with no range set cycles the seconds around the playhead. */
   autoCycle: boolean;
+  autoCycleBefore: number;
+  autoCycleAfter: number;
   previewSeconds: number;
   verifyAfterWrite: boolean;
   zipAfterWrite: boolean;
   pqSheetAfterWrite: boolean;
+  /** Play from the start of the written CD once a DDP image is written. */
+  playAfterWrite: boolean;
   pqLogo: string | null;
   pqLogoHeight: number;
   createdBy: string;
   timeDisplay: "msf" | "clock";
   /** Show the time left in the current track rather than the time into it. */
   trackRemaining: boolean;
+  /** Show the time left on the CD rather than the time into it. */
+  discRemaining: boolean;
+  meters: MeterSettings;
   /** Offer to reorder several files before adding them. */
   sortOnImport: boolean;
   recent: string[];
@@ -50,7 +93,8 @@ export interface Settings {
 }
 
 export const KEY_ACTIONS: { id: string; label: string; group: string; key: string }[] = [
-  { id: "play", label: "Play or stop", group: "Playback", key: " " },
+  { id: "play", label: "Play or pause", group: "Playback", key: " " },
+  { id: "stop", label: "Stop", group: "Playback", key: "" },
   { id: "play-track", label: "Play the selected track from its start", group: "Playback", key: "Enter" },
   { id: "prev-marker", label: "Previous marker", group: "Playback", key: "ArrowLeft" },
   { id: "next-marker", label: "Next marker", group: "Playback", key: "ArrowRight" },
@@ -119,24 +163,33 @@ export const defaultSettings = (): Settings => ({
   projectDefaults: { ...defaultProjectSettings(), columns: defaultColumns() },
   volumeDb: 0,
   device: null,
+  outputRate: "project",
+  bufferSize: null,
   snapToFrames: true,
   snapToEdges: true,
   ripple: false,
   followPlayhead: true,
+  returnOnStop: false,
   transitionPre: 5,
   transitionPost: 5,
+  transitionCountPause: false,
   fadePre: 2,
   fadePost: 2,
   autoCycle: false,
+  autoCycleBefore: 5,
+  autoCycleAfter: 5,
   previewSeconds: 10,
   verifyAfterWrite: true,
   zipAfterWrite: false,
   pqSheetAfterWrite: true,
+  playAfterWrite: false,
   pqLogo: null,
   pqLogoHeight: 14,
   createdBy: "",
   timeDisplay: "msf",
   trackRemaining: false,
+  discRemaining: false,
+  meters: defaultMeters(),
   sortOnImport: false,
   recent: [],
   keys: Object.fromEntries(KEY_ACTIONS.map((a) => [a.id, a.key])),
@@ -204,13 +257,6 @@ export function discFirsts(p: Project): number[] {
 /** Album data of CD k: the project's for CD 1, else the first track's. */
 export function discAlbum(p: Project, k: number): Album {
   return k === 0 ? p.album : (p.tracks[discFirsts(p)[k]]?.new_disc ?? p.album);
-}
-
-/** Keeps a CD when the track that starts it is deleted, by passing its data to the next track. */
-export function keepDisc(p: Project, deleted: number) {
-  const gone = p.tracks[deleted];
-  const next = p.tracks[deleted + 1];
-  if (gone?.new_disc && next && !next.new_disc) next.new_disc = gone.new_disc;
 }
 
 export class Doc {
@@ -427,17 +473,29 @@ export class Doc {
     });
   }
 
-  /** Moves CD-Text fields of the selected rows by one track. */
+  /** Sets or removes the cover picture of CD k. */
+  setCover(path: string | null, k = 0) {
+    if (discAlbum(this.project, k).cover !== path) this.edit(path ? "Cover picture" : "Remove cover", (p) => (discAlbum(p, k).cover = path));
+  }
+
+  /** The CD whose details are shown, or CD 1. */
+  get albumDisc(): number {
+    return this.selection.kind === "album" ? Math.min(this.selection.disc ?? 0, this.discCount - 1) : 0;
+  }
+
+  /** Moves the CD-Text fields and ISRC of the selected rows by one track. */
   shiftText(rows: number[], by: -1 | 1, keys: TextKey[]) {
     const t = this.project.tracks;
     const sorted = [...rows].sort((a, b) => (by > 0 ? b - a : a - b));
     if (sorted.some((r) => r + by < 0 || r + by >= t.length)) return;
-    this.edit("Shift CD-Text", (p) => {
+    this.edit("Shift CD-Text and ISRC", (p) => {
       for (const r of sorted) {
         for (const k of keys) {
           p.tracks[r + by].text[k] = p.tracks[r].text[k];
           p.tracks[r].text[k] = "";
         }
+        p.tracks[r + by].isrc = p.tracks[r].isrc;
+        p.tracks[r].isrc = "";
       }
     });
     this.rows = rows.map((r) => r + by);
@@ -478,6 +536,8 @@ class App {
   private pushTimer: ReturnType<typeof setTimeout> | undefined;
   private validateTimer: ReturnType<typeof setTimeout> | undefined;
   private noticeId = 0;
+  /** Where the last playback started, for Stop to return to. */
+  private playStart: number | null = null;
 
   get doc(): Doc | undefined {
     return this.docs[this.active];
@@ -501,6 +561,7 @@ class App {
         import: { ...d.import, ...(saved.import ?? {}) },
         projectDefaults: { ...d.projectDefaults, ...legacyDefaults(saved), ...(saved.projectDefaults ?? {}) },
         keys: { ...d.keys, ...(saved.keys ?? {}) },
+        meters: { ...d.meters, ...(saved.meters ?? {}) },
       };
     }
     await listen<Progress>("progress", (e) => {
@@ -508,12 +569,16 @@ class App {
     });
     await listen<Meters>("meters", (e) => {
       this.meters = e.payload;
+      // A reading sent before a stop reached the engine must not move the playhead after it.
+      const was = this.playing;
       this.playing = e.payload.playing;
       const d = this.doc;
-      if (d && e.payload.playing) d.playhead = e.payload.position;
+      if (d && e.payload.playing && was) d.playhead = e.payload.position;
     });
     api.setVolume(10 ** (this.settings.volumeDb / 20));
+    api.setMeterReset(!this.settings.meters.keepIntegrated);
     if (this.settings.device) api.setDevice(this.settings.device);
+    this.applyOutput();
     api.setRecent(this.settings.recent).catch(() => {});
     if (this.settings.checkUpdatesAtLaunch)
       api
@@ -543,6 +608,12 @@ class App {
     this.saveSettings();
     api.setVolume(1);
     api.setDevice(null);
+    this.applyOutput();
+    api.setMeterReset(true);
+  }
+
+  applyOutput() {
+    api.setOutput(this.settings.outputRate === "device", this.settings.bufferSize).catch((e) => this.notify("error", String(e)));
   }
 
   /** Asks a question with several answers; null when it is dismissed. */
@@ -638,6 +709,7 @@ class App {
     const d = this.doc;
     if (!d) return;
     const start = from ?? d.playhead;
+    this.playStart = start;
     api.setLoop(d.cycle && d.loop ? d.loop : null);
     api.play(start, stopAt);
     this.playing = true;
@@ -646,6 +718,27 @@ class App {
   stop() {
     api.stop();
     this.playing = false;
+  }
+
+  /** Stops, and with the setting on goes back to where playback started. */
+  stopPlayback() {
+    this.stop();
+    const d = this.doc;
+    if (d && this.settings.returnOnStop && this.playStart != null) {
+      d.playhead = this.playStart;
+      api.seek(this.playStart);
+    }
+  }
+
+  toggleCycle() {
+    const d = this.doc;
+    if (!d) return;
+    d.cycle = !d.cycle;
+    if (d.cycle && !d.loop && this.settings.autoCycle) {
+      const at = d.playhead;
+      d.loop = [roundToFrame(Math.max(0, at - this.settings.autoCycleBefore * RATE)), roundToFrame(at + this.settings.autoCycleAfter * RATE)];
+    }
+    if (this.playing) api.setLoop(d.cycle && d.loop ? d.loop : null);
   }
 
   toggle() {
@@ -660,17 +753,24 @@ class App {
     if (this.playing) api.seek(d.playhead);
   }
 
-  /** Plays the seconds either side of the transition into the given track. */
+  /** Called once the DDP image of CD k (the first written) is on disk. */
+  ddpWritten(k: number) {
+    const d = this.doc;
+    if (!d || !this.settings.playAfterWrite) return;
+    const from = d.discStart(Math.min(k, d.discCount - 1)) * SPF;
+    d.playhead = from;
+    this.play(from);
+  }
+
+  /** Plays the seconds before and after index 01 of the given track. */
   previewTransition(track: number) {
     const d = this.doc;
     if (!d || track <= 0) return;
     const t = d.project.tracks[track];
-    const at = (t.pregap ?? t.start) * SPF;
-    const pre = this.settings.transitionPre * 44100;
-    const post = this.settings.transitionPost * 44100;
-    const from = Math.max(0, at - pre);
+    const before = (this.settings.transitionCountPause ? (t.pregap ?? t.start) : t.start) * SPF;
+    const from = Math.max(0, before - this.settings.transitionPre * RATE);
     d.playhead = from;
-    this.play(from, at + post);
+    this.play(from, t.start * SPF + this.settings.transitionPost * RATE);
   }
 }
 
