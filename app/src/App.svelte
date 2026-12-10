@@ -30,8 +30,11 @@
   import { khz, PROJECT_RATES, type Verification } from "./lib/types";
 
   const AUDIO = ["wav", "wave", "aif", "aiff", "aifc", "flac", "mp3", "ogg", "oga"];
+  const PICTURES = ["jpg", "jpeg", "png"];
+  const isPicture = (p: string) => PICTURES.includes(p.split(".").pop()!.toLowerCase());
   let timeline: Timeline;
-  let dropping = $state(false);
+  /** What a drag over the window would do if dropped there. */
+  let dropping = $state<"audio" | "cover" | null>(null);
   let split = $state(Number(localStorage.getItem("split") ?? 0.48));
   let report = $state<{ title: string; result: Verification; dir: string } | null>(null);
   const doc = $derived(app.doc);
@@ -244,6 +247,19 @@
     }
   }
 
+  async function chooseCover() {
+    if (!doc) return;
+    const f = await open({ filters: [{ name: "Pictures", extensions: PICTURES }] });
+    if (f) doc.setCover(f as string, doc.albumDisc);
+  }
+
+  /** The CD whose cover area is under a drop position, or null. */
+  function coverAt(pos: { x: number; y: number }): number | null {
+    const dpr = window.devicePixelRatio || 1;
+    const el = document.elementFromPoint(pos.x / dpr, pos.y / dpr)?.closest<HTMLElement>("[data-cover-drop]");
+    return el ? Number(el.dataset.coverDrop) : null;
+  }
+
   function markers() {
     return doc ? doc.markers().map((f) => f * SPF) : [];
   }
@@ -310,6 +326,7 @@
     "import-audio": () => addAudio(),
     "import-ddp": () => openDdp(),
     "import-cue": () => (app.dialog = "import-cue"),
+    "set-cover": () => chooseCover(),
     markers: () => (app.dialog = "markers"),
     "write-ddp": () => (app.dialog = "ddp"),
     "verify-ddp": () => verifyDdp(),
@@ -436,13 +453,18 @@
     getCurrentWebview()
       .onDragDropEvent((e) => {
         const t = e.payload.type;
-        if (t === "enter" || t === "over") dropping = true;
-        else if (t === "leave") dropping = false;
+        if (t === "enter" || t === "over") dropping = coverAt(e.payload.position) != null ? "cover" : "audio";
+        else if (t === "leave") dropping = null;
         else if (t === "drop") {
-          dropping = false;
+          dropping = null;
           const paths = e.payload.paths;
           const project = paths.find((p) => p.endsWith(".wyvern"));
-          if (project) openProject(project);
+          const picture = paths.find(isPicture);
+          const disc = coverAt(e.payload.position);
+          if (picture && disc != null) app.doc?.setCover(picture, disc);
+          else if (project) openProject(project);
+          else if (picture && !paths.some((p) => AUDIO.includes(p.split(".").pop()!.toLowerCase())))
+            app.notify("info", "To use a picture as the cover, drop it on the cover picture in the disc details, or choose File, Set Cover Picture.");
           else addAudio(paths);
         }
       })
@@ -510,7 +532,7 @@
 </div>
 
 {#if dropping}
-  <div class="drop"><p>Drop to add audio, or a .wyvern file to open it</p></div>
+  <div class="drop"><p>{dropping === "cover" ? "Drop a JPEG or PNG picture to use it as the cover" : "Drop to add audio, or a .wyvern file to open it"}</p></div>
 {/if}
 
 {#if app.progress}

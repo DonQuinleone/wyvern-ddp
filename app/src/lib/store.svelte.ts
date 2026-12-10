@@ -463,6 +463,16 @@ export class Doc {
     });
   }
 
+  /** Sets or removes the cover picture of CD k. */
+  setCover(path: string | null, k = 0) {
+    if (discAlbum(this.project, k).cover !== path) this.edit(path ? "Cover picture" : "Remove cover", (p) => (discAlbum(p, k).cover = path));
+  }
+
+  /** The CD whose details are shown, or CD 1. */
+  get albumDisc(): number {
+    return this.selection.kind === "album" ? Math.min(this.selection.disc ?? 0, this.discCount - 1) : 0;
+  }
+
   /** Moves the CD-Text fields and ISRC of the selected rows by one track. */
   shiftText(rows: number[], by: -1 | 1, keys: TextKey[]) {
     const t = this.project.tracks;

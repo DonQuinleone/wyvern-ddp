@@ -96,6 +96,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<(Menu<Wry>, Submenu<Wry>)> {
             &item(app, "import-audio", "Add Audio Files…", Some("CmdOrCtrl+I"))?,
             &item(app, "import-ddp", "Open DDP Image…", None)?,
             &item(app, "import-cue", "Open Cue Sheet…", None)?,
+            &item(app, "set-cover", "Set Cover Picture…", None)?,
             &sep()?,
             &item(
                 app,
