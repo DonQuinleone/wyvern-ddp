@@ -11,6 +11,13 @@
   const t = $derived(doc && track >= 0 ? doc.project.tracks[track] : null);
   const rel = $derived(t ? frame - t.start : 0);
   const left = $derived(doc && track >= 0 ? Math.max(0, doc.trackEnd(track) - frame) : 0);
+  /** Samples left on the CD under the playhead. */
+  const discLeft = $derived(doc ? Math.max(0, doc.discEnd(doc.discOf(Math.max(0, track))) * SPF - doc.playhead) : 0);
+  const main = $derived.by(() => {
+    const remaining = app.settings.discRemaining;
+    if (app.settings.timeDisplay === "msf") return remaining ? `−${msf(Math.ceil(discLeft / SPF))}` : msf(frame);
+    return remaining ? `−${clock(discLeft)}` : clock(doc?.playhead ?? 0);
+  });
   const index = $derived.by(() => {
     if (!t) return 0;
     if (frame < t.start) return 0;
@@ -68,7 +75,18 @@
     app.settings.timeDisplay = app.settings.timeDisplay === "msf" ? "clock" : "msf";
     app.saveSettings();
   }}>
-    <span class="big mono">{app.settings.timeDisplay === "msf" ? msf(frame) : clock(doc?.playhead ?? 0)}</span>
+    <span
+      role="button"
+      tabindex="-1"
+      class="big mono toggle"
+      title="Switch between time into the CD and time left on it"
+      onclick={(e) => {
+        e.stopPropagation();
+        app.settings.discRemaining = !app.settings.discRemaining;
+        app.saveSettings();
+      }}
+      onkeydown={() => {}}>{main}</span
+    >
     <span class="small">
       <span><em>Track</em> <b class="mono">{track >= 0 && doc ? String(doc.trackNo(track)).padStart(2, "0") : "--"}</b></span>
       <span><em>Index</em> <b class="mono">{String(index).padStart(2, "0")}</b></span>
@@ -195,7 +213,7 @@
     font-weight: 500;
     letter-spacing: 0.02em;
     color: var(--playhead);
-    min-width: 8.2ch;
+    min-width: 9.2ch;
     text-align: left;
   }
   .small {

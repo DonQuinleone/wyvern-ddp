@@ -90,6 +90,8 @@
             <option value="clock">Clock time (h:mm:ss.ms)</option>
           </select>
         </label>
+        <label class="check"><input type="checkbox" bind:checked={s.discRemaining} onchange={save} /> Show the time left on the CD (or click the time)</label>
+        <label class="check"><input type="checkbox" bind:checked={s.trackRemaining} onchange={save} /> Show the time left in the track (or click the track time)</label>
         <h4>Editing</h4>
         <label class="check"><input type="checkbox" bind:checked={s.snapToFrames} onchange={save} /> Snap edits to CD frames (1/75 s)</label>
         <label class="check"><input type="checkbox" bind:checked={s.snapToEdges} onchange={save} /> Snap to clip edges, markers and the playhead</label>

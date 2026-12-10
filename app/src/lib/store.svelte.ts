@@ -72,6 +72,8 @@ export interface Settings {
   timeDisplay: "msf" | "clock";
   /** Show the time left in the current track rather than the time into it. */
   trackRemaining: boolean;
+  /** Show the time left on the CD rather than the time into it. */
+  discRemaining: boolean;
   meters: MeterSettings;
   /** Offer to reorder several files before adding them. */
   sortOnImport: boolean;
@@ -173,6 +175,7 @@ export const defaultSettings = (): Settings => ({
   createdBy: "",
   timeDisplay: "msf",
   trackRemaining: false,
+  discRemaining: false,
   meters: defaultMeters(),
   sortOnImport: false,
   recent: [],
