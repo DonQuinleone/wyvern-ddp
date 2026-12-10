@@ -35,9 +35,10 @@ export const defaultAudioExport = (): AudioExportOptions => ({
 });
 
 export const exportsApi = {
-  pqSheet: (project: Project, path: string, s: Settings) =>
+  pqSheet: (project: Project, disc: number, path: string, s: Settings) =>
     invoke<void>("export_pq_sheet", {
       project,
+      disc,
       path,
       options: {
         logo: s.pqLogo,
@@ -50,10 +51,10 @@ export const exportsApi = {
     invoke<string>("render_filename", { project, track, options }),
   tracks: (project: Project, dir: string, options: AudioExportOptions) =>
     invoke<string[]>("export_tracks", { project, dir, options }),
-  disc: (project: Project, path: string, options: AudioExportOptions) =>
-    invoke<void>("export_whole_disc", { project, path, options }),
-  cue: (project: Project, cuePath: string, options: AudioExportOptions) =>
-    invoke<void>("export_cue", { project, cuePath, options }),
+  disc: (project: Project, disc: number, path: string, options: AudioExportOptions) =>
+    invoke<void>("export_whole_disc", { project, disc, path, options }),
+  cue: (project: Project, disc: number, cuePath: string, options: AudioExportOptions) =>
+    invoke<void>("export_cue", { project, disc, cuePath, options }),
   csv: (project: Project, path: string) => invoke<void>("export_csv", { project, path }),
   backup: (project: Project, name: string, dir: string) => invoke<string>("backup_project", { project, name, dir }),
   importCue: (path: string, options: ImportOptions) => invoke<Project>("import_cue", { path, options }),

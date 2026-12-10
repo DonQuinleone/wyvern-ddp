@@ -25,8 +25,10 @@ export const api = {
   status: () => invoke<{ position: number; playing: boolean; error: string | null }>("player_status"),
   writeDdp: (
     project: Project,
+    disc: number,
     options: { dir: string; checksumFile: string; upcOnEveryEntry: boolean; overwrite: boolean },
-  ) => invoke<Verification>("write_ddp", { project, options }),
+  ) => invoke<Verification>("write_ddp", { project, disc, options }),
+  startDisc: (project: Project, track: number) => invoke<Project>("start_disc", { project, track }),
   verifyDdp: (dir: string) => invoke<Verification>("verify_ddp", { dir }),
   importDdp: (dir: string) => invoke<Project>("import_ddp", { dir }),
   findPeaks: (project: Project) => invoke<PeakReport>("find_peaks", { project }),

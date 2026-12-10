@@ -8,9 +8,9 @@
   const warnings = $derived(doc?.issues.filter((i) => i.severity === "warning") ?? []);
   let open = $state(false);
 
-  function go(track: number | null) {
+  function go(track: number | null, disc: number | null) {
     if (!doc) return;
-    if (track == null) doc.selection = { kind: "album" };
+    if (track == null) doc.selection = { kind: "album", disc: disc ?? 0 };
     else {
       doc.selection = { kind: "track", index: track };
       doc.rows = [track];
@@ -41,10 +41,10 @@
 {#if open && doc && doc.issues.length}
   <div class="issues" role="dialog" aria-label="Problems">
     {#each doc.issues as i, k (k)}
-      <button class="ghost issue" onclick={() => go(i.track)}>
-        <span class="lvl {i.severity}">{i.severity === "error" ? "Error" : "Warning"}</span>
-        <span class="where">{i.track == null ? "Disc" : `Track ${i.track + 1}`}</span>
-        <span class="msg">{i.message}</span>
+      <button class="ghost issue" onclick={() => go(i.track, i.disc)}>
+        <span class="lvl {i.severity}">{i.severity === "error" ? "Error" : i.severity === "warning" ? "Warning" : "Note"}</span>
+        <span class="where">{doc.issueWhere(i)}</span>
+        <span class="msg">{doc.issueText(i)}</span>
       </button>
     {/each}
   </div>

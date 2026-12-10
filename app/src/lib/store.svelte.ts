@@ -1,7 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
 import { SPF } from "./time";
-import type { ImportOptions, Issue, Meters, Project, ProjectSettings, TextKey } from "./types";
+import type { Album, ImportOptions, Issue, Meters, Project, ProjectSettings, TextKey } from "./types";
 import { emptyProject, defaultProjectSettings } from "./types";
 
 export type Theme = "dark" | "light" | "system";
@@ -149,7 +149,24 @@ export type Selection =
   | { kind: "none" }
   | { kind: "clips"; ids: number[] }
   | { kind: "track"; index: number }
-  | { kind: "album" };
+  | { kind: "album"; disc?: number };
+
+/** Index of the first track of each CD; a project always has at least one CD. */
+export function discFirsts(p: Project): number[] {
+  return [0, ...p.tracks.flatMap((t, i) => (i > 0 && t.new_disc ? [i] : []))];
+}
+
+/** Album data of CD k: the project's for CD 1, else the first track's. */
+export function discAlbum(p: Project, k: number): Album {
+  return k === 0 ? p.album : (p.tracks[discFirsts(p)[k]]?.new_disc ?? p.album);
+}
+
+/** Keeps a CD when the track that starts it is deleted, by passing its data to the next track. */
+export function keepDisc(p: Project, deleted: number) {
+  const gone = p.tracks[deleted];
+  const next = p.tracks[deleted + 1];
+  if (gone?.new_disc && next && !next.new_disc) next.new_disc = gone.new_disc;
+}
 
 export class Doc {
   project = $state<Project>(emptyProject());
@@ -254,6 +271,70 @@ export class Doc {
     return this.project.end;
   }
 
+  get discCount(): number {
+    return discFirsts(this.project).length;
+  }
+
+  discAlbum(k: number): Album {
+    return discAlbum(this.project, k);
+  }
+
+  /** CD index holding track i. */
+  discOf(i: number): number {
+    return discFirsts(this.project).filter((f) => f <= i).length - 1;
+  }
+
+  /** Track range [first, end) of CD k. */
+  discTracks(k: number): [number, number] {
+    const f = discFirsts(this.project);
+    return [f[k], f[k + 1] ?? this.project.tracks.length];
+  }
+
+  /** Timeline frame of CD k's 00:00:00: its first track's index 00. */
+  discStart(k: number): number {
+    if (k === 0) return 0;
+    const t = this.project.tracks[discFirsts(this.project)[k]];
+    return t.pregap != null && t.pregap <= t.start ? t.pregap : t.start;
+  }
+
+  /** Timeline frame of CD k's lead-out. */
+  discEnd(k: number): number {
+    return k + 1 < this.discCount ? this.discStart(k + 1) : this.project.end;
+  }
+
+  /** Track number as players show it: counted from 1 on each CD. */
+  trackNo(i: number): number {
+    return i - this.discTracks(this.discOf(i))[0] + 1;
+  }
+
+  isDiscFirst(i: number): boolean {
+    return i === 0 || !!this.project.tracks[i]?.new_disc;
+  }
+
+  /** Where an issue applies, for lists: "Disc", "Track 3", or with several CDs "CD 2, track 3". */
+  issueWhere(i: Issue): string {
+    const multi = this.discCount > 1;
+    if (i.track == null) return multi ? `CD ${(i.disc ?? 0) + 1}` : "Disc";
+    return multi ? `CD ${this.discOf(i.track) + 1}, track ${this.trackNo(i.track)}` : `Track ${i.track + 1}`;
+  }
+
+  /** The issue's message without the CD prefix that issueWhere already shows. */
+  issueText(i: Issue): string {
+    return i.message.replace(/^CD \d+: /, "");
+  }
+
+  /** Makes track i the first track of a new CD; the engine moves it later if its pause is under 2 seconds. */
+  async startDisc(i: number) {
+    const p = await api.startDisc(this.snapshot, i);
+    this.replace("Start a new CD", p);
+  }
+
+  /** Joins CD k with the CD before it. */
+  joinDisc(k: number) {
+    const first = discFirsts(this.project)[k];
+    if (k > 0 && first != null) this.edit("Join CDs", (p) => (p.tracks[first].new_disc = null));
+  }
+
   /** Every marker position in frames, sorted. */
   markers(): number[] {
     const out: number[] = [];
@@ -279,14 +360,15 @@ export class Doc {
     return importOptions(this.project.settings);
   }
 
-  /** Sets the pause (pregap) before track i in frames; 0 removes it. Track 1's pause is the gap before its start. */
+  /** Sets the pause (pregap) before track i in frames; 0 removes it. Track 1's pause is the gap before its start;
+   * a later CD's first track keeps its pause, which is where that CD begins. */
   setPause(i: number, f: number) {
     this.edit("Edit pause", (p) => {
       const tr = p.tracks[i];
       if (i === 0) {
         tr.pregap = 0;
         tr.start = Math.max(1, f);
-      } else if (f === 0) {
+      } else if (f === 0 && !tr.new_disc) {
         tr.pregap = null;
       } else {
         const prevEnd = Math.max(p.tracks[i - 1].start, ...p.tracks[i - 1].indexes) + 1;

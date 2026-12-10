@@ -13,7 +13,12 @@
   let preview = $state("");
   let busy = $state(false);
   const RATES = [44100, 48000, 88200, 96000, 176400, 192000];
-  const base = $derived((doc.project.album.text.title || doc.name).replace(/[\\/:*?"<>|]+/g, "-"));
+  const discModes = ["export-disc", "export-cue", "export-pq"];
+  let disc = $state(0);
+  const cd = $derived(Math.min(disc, doc.discCount - 1));
+  const base = $derived(
+    (doc.project.album.text.title || doc.name).replace(/[\\/:*?"<>|]+/g, "-") + (doc.discCount > 1 && discModes.includes(mode) ? ` CD${cd + 1}` : ""),
+  );
 
   const titles: Record<string, string> = {
     "export-tracks": "Export tracks",
@@ -62,17 +67,17 @@
       } else if (mode === "export-disc") {
         const path = await save({ defaultPath: `${base}.${ext}`, filters: [{ name: "Audio", extensions: [ext] }] });
         if (!path) return;
-        await exportsApi.disc(p, path, o);
+        await exportsApi.disc(p, cd, path, o);
         done("Exported the disc as one file.", path);
       } else if (mode === "export-cue") {
         const path = await save({ defaultPath: `${base}.cue`, filters: [{ name: "Cue sheet", extensions: ["cue"] }] });
         if (!path) return;
-        await exportsApi.cue(p, path, o);
+        await exportsApi.cue(p, cd, path, o);
         done("Exported the cue sheet and its audio.", path);
       } else if (mode === "export-pq") {
         const path = await save({ defaultPath: `${base} PQ sheet.pdf`, filters: [{ name: "PDF", extensions: ["pdf"] }] });
         if (!path) return;
-        await exportsApi.pqSheet(p, path, app.settings);
+        await exportsApi.pqSheet(p, cd, path, app.settings);
         done("Saved the PQ sheet.", path);
       } else if (mode === "export-csv") {
         const path = await save({ defaultPath: `${base}.csv`, filters: [{ name: "CSV", extensions: ["csv"] }] });
@@ -158,6 +163,13 @@
 
 {#if mode !== "import-cue"}
   <Dialog title={titles[mode]} onclose={() => (app.dialog = null)}>
+    {#if doc.discCount > 1 && discModes.includes(mode)}
+      <label class="row">CD
+        <select bind:value={disc}>
+          {#each Array.from({ length: doc.discCount }, (_, k) => k) as k (k)}<option value={k}>CD {k + 1}</option>{/each}
+        </select>
+      </label>
+    {/if}
     {#if audioModes.includes(mode)}
       <div class="grid">
         <label>Format
@@ -185,7 +197,10 @@
         <label class="check"><input type="checkbox" bind:checked={opts.include_own_pregap} /> Include each track's own pause at its start</label>
         <label class="check"><input type="checkbox" bind:checked={opts.include_next_pregap} /> Include the next track's pause at its end</label>
         <label class="row">File names <input class="mono" bind:value={opts.filename_template} /></label>
-        <p class="hint">Use {"{track}"}, {"{track:02}"}, {"{title}"}, {"{performer}"}, {"{album}"}, {"{album_performer}"}, {"{isrc}"}, {"{upc}"}, {"{rate}"}, {"{bits}"}.{#if preview} Track 1 becomes <b>{preview}</b>.{/if}</p>
+        <p class="hint">
+          Use {"{track}"}, {"{track:02}"}, {"{disc}"}, {"{title}"}, {"{performer}"}, {"{album}"}, {"{album_performer}"}, {"{isrc}"}, {"{upc}"}, {"{rate}"}, {"{bits}"}.{#if doc.discCount > 1}
+            Tracks are numbered from 1 on each CD, so add {"{disc}"} to keep the names apart.{/if}{#if preview} Track 1 becomes <b>{preview}</b>.{/if}
+        </p>
         <label class="check"><input type="checkbox" bind:checked={opts.subfolder_from_album} /> Put the files in a folder named after the album</label>
       {/if}
       <h4>Tags</h4>
