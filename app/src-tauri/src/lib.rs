@@ -55,7 +55,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<(Menu<Wry>, Submenu<Wry>)> {
         version: Some(env!("CARGO_PKG_VERSION").into()),
         copyright: Some("Copyright (c) 2026 DonQuinleone. MIT licence.".into()),
         credits: Some(
-            "MP3 encoding uses LAME, licensed under the GNU LGPL. Licences and notices are in the app's Resources/licenses folder."
+            "MP3 encoding uses LAME, licensed under the GNU LGPL. Licences for all third-party software are in the licenses folder of the app's resources."
                 .into(),
         ),
         ..Default::default()

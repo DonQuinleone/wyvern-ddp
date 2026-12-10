@@ -34,9 +34,11 @@
     app.settings.volumeDb = Number((e.currentTarget as HTMLInputElement).value);
     api.setVolume(app.settings.volumeDb <= -60 ? 0 : 10 ** (app.settings.volumeDb / 20));
   }
+  // Only macOS draws its window buttons over the top bar; elsewhere the system title bar sits above it.
+  const mac = navigator.userAgent.includes("Mac");
 </script>
 
-<header data-tauri-drag-region>
+<header data-tauri-drag-region class:mac>
   <nav class="tabs" data-tauri-drag-region>
     {#each app.docs as d, i (d.uid)}
       <div class="tab" class:active={i === app.active}>
@@ -132,9 +134,12 @@
     align-items: center;
     gap: 16px;
     height: 56px;
-    padding: 0 12px 0 96px;
+    padding: 0 12px;
     background: var(--panel);
     border-bottom: 1px solid var(--line);
+  }
+  header.mac {
+    padding-left: 96px;
   }
   .tabs {
     display: flex;
