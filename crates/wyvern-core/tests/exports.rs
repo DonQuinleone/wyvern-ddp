@@ -447,6 +447,26 @@ fn flac_is_lossless_with_vorbis_comments() {
     }
     assert!(picture);
 
+    // Every compression level decodes to the same samples.
+    let mut sizes = Vec::new();
+    for flac_level in [0, 5, 8] {
+        let path = tmp.path().join(format!("level{flac_level}.flac"));
+        let level = AudioExportOptions {
+            flac_level,
+            include_cover: false,
+            ..opts.clone()
+        };
+        export_track(&p, 2, &path, &level, &mut |_| true).unwrap();
+        assert_eq!(decode_flac(&path).1, ints(&pcm), "level {flac_level}");
+        sizes.push(fs::metadata(&path).unwrap().len());
+    }
+    assert!(sizes[0] > sizes[1], "{sizes:?}");
+    let level9 = AudioExportOptions {
+        flac_level: 9,
+        ..opts.clone()
+    };
+    assert!(export_track(&p, 2, &flac, &level9, &mut |_| true).is_err());
+
     let bad = AudioExportOptions {
         bit_depth: 32,
         ..opts
@@ -508,6 +528,15 @@ fn multi_cd_exports_count_tracks_per_cd() {
         ..Default::default()
     };
     assert_eq!(render_filename(&p, 2, &opts), "2-02 Second Disc.wav");
+    let whole = AudioExportOptions {
+        filename_template: "{project} {disc_track:02} ({disc}-{track})".into(),
+        project_name: "Example Project".into(),
+        ..opts.clone()
+    };
+    assert_eq!(
+        render_filename(&p, 2, &whole),
+        "Example Project 03 (2-2).wav"
+    );
     let files = export_tracks(&p, &tmp.path().join("out"), &opts, &mut |_| true).unwrap();
     let names: Vec<String> = files
         .iter()
@@ -519,6 +548,22 @@ fn multi_cd_exports_count_tracks_per_cd() {
             "1-01 Example Album.wav",
             "2-01 Second Disc.wav",
             "2-02 Second Disc.wav"
+        ]
+    );
+    let only = AudioExportOptions {
+        only: vec![1, 2],
+        ..whole
+    };
+    let chosen = export_tracks(&p, &tmp.path().join("whole"), &only, &mut |_| true).unwrap();
+    let names: Vec<String> = chosen
+        .iter()
+        .map(|f| f.file_name().unwrap().to_string_lossy().into())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "Example Project 02 (2-1).wav",
+            "Example Project 03 (2-2).wav"
         ]
     );
     // CD 2's first track is its own audio from index 01, bit-exact.

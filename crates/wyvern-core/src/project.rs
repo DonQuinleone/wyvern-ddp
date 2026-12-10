@@ -333,6 +333,10 @@ pub struct ProjectSettings {
     pub checksum_file: String,
     pub upc_on_every_entry: bool,
     pub pq_notes: String,
+    /// File name of the PQ sheet PDF without the extension; `{folder}` is the DDP folder's name.
+    pub pq_sheet_name: String,
+    /// TPDF dither when the DDP is rendered to 16 bits; without it samples are rounded.
+    pub ddp_dither: bool,
     /// Track table columns shown; missing keys fall back to the app's defaults.
     pub columns: std::collections::BTreeMap<String, bool>,
     /// Track table column keys in display order; columns not listed follow in their usual order.
@@ -354,6 +358,8 @@ impl Default for ProjectSettings {
             checksum_file: "CHECKSUM.MD5".into(),
             upc_on_every_entry: true,
             pq_notes: String::new(),
+            pq_sheet_name: "{folder} PQ sheet".into(),
+            ddp_dither: true,
             columns: Default::default(),
             column_order: Vec::new(),
         }

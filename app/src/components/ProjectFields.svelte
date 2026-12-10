@@ -52,7 +52,11 @@
 {:else if section === "ddp"}
   <label class="row">Checksum file name <input value={value.checksum_file} onchange={(e) => set("checksum_file", e.currentTarget.value.trim() || "CHECKSUM.MD5")} /></label>
   <label class="check"><input type="checkbox" checked={value.upc_on_every_entry} onchange={(e) => set("upc_on_every_entry", e.currentTarget.checked)} /> Repeat the UPC/EAN on every PQ entry</label>
+  <label class="check"><input type="checkbox" checked={value.ddp_dither} onchange={(e) => set("ddp_dither", e.currentTarget.checked)} /> Dither the 16-bit render of the DDP (TPDF)</label>
+  <p class="note">Off, samples are rounded to 16 bits without dither. Untouched 16-bit audio is copied unchanged either way.</p>
   <label class="row">PQ sheet notes <textarea rows="3" value={value.pq_notes} onchange={(e) => set("pq_notes", e.currentTarget.value)} placeholder="Printed under the header"></textarea></label>
+  <label class="row">PQ sheet file name <input value={value.pq_sheet_name} onchange={(e) => set("pq_sheet_name", e.currentTarget.value.trim() || "{folder} PQ sheet")} /></label>
+  <p class="note">{"{folder}"} is the DDP folder's name; {"{album}"} and {"{project}"} work too. The PDF goes beside the DDP folder.</p>
 {:else}
   <p class="note">Columns shown in the track table, in order. You can also right-click the table header.</p>
   <div class="cols">

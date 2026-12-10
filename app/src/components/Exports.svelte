@@ -2,7 +2,7 @@
   import { open, save } from "@tauri-apps/plugin-dialog";
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
   import { onDestroy, onMount } from "svelte";
-  import { exportsApi, defaultAudioExport, exportRate, isLossy, type AudioExportOptions } from "../lib/exports";
+  import { exportsApi, defaultAudioExport, exportRate, isLossy, pqSheetName, type AudioExportOptions } from "../lib/exports";
   import { app, importOptions } from "../lib/store.svelte";
   import { khz, PROJECT_RATES } from "../lib/types";
   import Dialog from "./Dialog.svelte";
@@ -42,7 +42,7 @@
 
   function resolved(): AudioExportOptions {
     const o = $state.snapshot(opts) as AudioExportOptions;
-    return { ...o, sample_rate: exportRate(o, projectRate), only: only ?? [] };
+    return { ...o, sample_rate: exportRate(o, projectRate), only: only ?? [], project_name: doc.name };
   }
 
   $effect(() => {
@@ -91,7 +91,11 @@
         await exportsApi.cue(p, cd, path, o);
         done("Exported the cue sheet and its audio.", path);
       } else if (mode === "export-pq") {
-        const path = await save({ defaultPath: `${base} PQ sheet.pdf`, filters: [{ name: "PDF", extensions: ["pdf"] }] });
+        // {folder} is the name Write DDP suggests for this CD's folder.
+        const title = doc.discAlbum(cd).text.title;
+        const folder = `${(doc.project.album.text.title || doc.name).replace(/[\\/:*?"<>|]+/g, "-").trim()} DDP${doc.discCount > 1 ? ` CD${cd + 1}` : ""}`;
+        const name = pqSheetName(doc.project.settings.pq_sheet_name, { folder, album: title, project: doc.name });
+        const path = await save({ defaultPath: name, filters: [{ name: "PDF", extensions: ["pdf"] }] });
         if (!path) return;
         await exportsApi.pqSheet(p, cd, path, app.settings);
         done("Saved the PQ sheet.", path);
@@ -228,6 +232,15 @@
           </label>
         {/if}
       </div>
+      {#if opts.format === "flac"}
+        <div class="grid">
+          <label>Compression level
+            <select bind:value={opts.flac_level}>
+              {#each [0, 1, 2, 3, 4, 5, 6, 7, 8] as l (l)}<option value={l}>{l}{l === 0 ? " (fastest)" : l === 5 ? " (default)" : l === 8 ? " (smallest)" : ""}</option>{/each}
+            </select>
+          </label>
+        </div>
+      {/if}
       {#if opts.format === "mp3"}
         <div class="grid">
           {#if opts.mp3_vbr}
@@ -255,8 +268,8 @@
         <label class="check"><input type="checkbox" bind:checked={opts.include_next_pregap} /> Include the next track's pause at its end</label>
         <label class="row">File names <input class="mono" bind:value={opts.filename_template} /></label>
         <p class="hint">
-          Use {"{track}"}, {"{track:02}"}, {"{disc}"}, {"{title}"}, {"{performer}"}, {"{album}"}, {"{album_performer}"}, {"{isrc}"}, {"{upc}"}, {"{rate}"}, {"{bits}"}.{#if doc.discCount > 1}
-            Tracks are numbered from 1 on each CD, so add {"{disc}"} to keep the names apart.{/if}{#if preview}{" "}Track {only ? doc.trackNo(only[0]) : 1} becomes <b>{preview}</b>.{/if}
+          Use {"{track}"}, {"{track:02}"}, {"{disc}"}, {"{disc_track}"}, {"{project}"}, {"{title}"}, {"{performer}"}, {"{album}"}, {"{album_performer}"}, {"{isrc}"}, {"{upc}"}, {"{rate}"}, {"{bits}"}.{#if doc.discCount > 1}
+            {"{track}"} counts from 1 on each CD, so add {"{disc}"} to keep the names apart, or use {"{disc_track}"} to count over the whole project.{/if}{#if preview}{" "}Track {only ? doc.trackNo(only[0]) : 1} becomes <b>{preview}</b>.{/if}
         </p>
         <label class="check"><input type="checkbox" bind:checked={opts.subfolder_from_album} /> Put the files in a folder named after the album</label>
       {/if}

@@ -160,6 +160,10 @@ export interface ProjectSettings {
   checksum_file: string;
   upc_on_every_entry: boolean;
   pq_notes: string;
+  /** PQ sheet file name without .pdf; {folder} is the DDP folder's name. */
+  pq_sheet_name: string;
+  /** TPDF dither in the 44.1 kHz, 16-bit render of the DDP. */
+  ddp_dither: boolean;
   columns: Record<string, boolean>;
   column_order: string[];
 }
@@ -181,6 +185,8 @@ export const defaultProjectSettings = (): ProjectSettings => ({
   checksum_file: "CHECKSUM.MD5",
   upc_on_every_entry: true,
   pq_notes: "",
+  pq_sheet_name: "{folder} PQ sheet",
+  ddp_dither: true,
   columns: {},
   column_order: [],
 });

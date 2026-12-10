@@ -31,7 +31,6 @@ pub const LOSSY_RATES: [u32; 2] = [44_100, 48_000];
 pub const MP3_BITRATES: [u32; 9] = [64, 96, 112, 128, 160, 192, 224, 256, 320];
 const SOFTWARE: &str = "Wyvern DDP";
 const BLOCK: usize = 16_384;
-const FLAC_BLOCK: usize = 4_096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -78,10 +77,13 @@ pub struct AudioExportOptions {
     pub write_id3: bool,
     pub write_vorbis_comments: bool,
     pub include_cover: bool,
-    /// Tokens: `{track}`, `{track:02}`, `{disc}`, `{title}`, `{performer}`, `{album}`,
-    /// `{album_performer}`, `{isrc}`, `{upc}`, `{rate}`, `{bits}`. Tracks count from 1 on
-    /// each CD of a multi-CD project.
+    /// Tokens: `{track}`, `{track:02}`, `{disc}`, `{disc_track}`, `{project}`, `{title}`,
+    /// `{performer}`, `{album}`, `{album_performer}`, `{isrc}`, `{upc}`, `{rate}`, `{bits}`.
+    /// `{track}` counts from 1 on each CD of a multi-CD project, `{disc_track}` over the
+    /// whole project.
     pub filename_template: String,
+    /// What `{project}` stands for.
+    pub project_name: String,
     pub subfolder_from_album: bool,
     /// MP3: variable bitrate at `mp3_quality`, else constant bitrate at `mp3_bitrate`.
     pub mp3_vbr: bool,
@@ -91,6 +93,8 @@ pub struct AudioExportOptions {
     pub mp3_quality: u8,
     /// Ogg Vorbis quality, -0.1 to 1.0 (the oggenc scale divided by ten).
     pub ogg_quality: f32,
+    /// FLAC compression level, 0 (fastest) to 8 (smallest), as in the reference encoder.
+    pub flac_level: u8,
     /// Tracks to export, counted over the whole project from 0; empty exports every track.
     pub only: Vec<usize>,
 }
@@ -110,11 +114,13 @@ impl Default for AudioExportOptions {
             write_vorbis_comments: true,
             include_cover: true,
             filename_template: "{track:02} {title}".into(),
+            project_name: String::new(),
             subfolder_from_album: false,
             mp3_vbr: true,
             mp3_bitrate: 320,
             mp3_quality: 0,
             ogg_quality: 0.6,
+            flac_level: 5,
             only: Vec::new(),
         }
     }
@@ -144,6 +150,12 @@ impl AudioExportOptions {
             return Err(bad(
                 path,
                 format!("{} Hz is not a supported sample rate", self.sample_rate),
+            ));
+        }
+        if self.format == AudioFormat::Flac && self.flac_level > 8 {
+            return Err(bad(
+                path,
+                format!("FLAC level {} is not between 0 and 8", self.flac_level),
             ));
         }
         match (self.format, self.bit_depth) {
@@ -286,16 +298,23 @@ fn trimmed(tags: &FileTags) -> FileTags {
 pub fn render_filename(project: &Project, track_index: usize, opts: &AudioExportOptions) -> String {
     let k = project.disc_of_track(track_index);
     let first = project.disc_spans()[k].tracks.start;
-    filename(&project.disc_project(k), track_index - first, k + 1, opts)
+    filename(
+        &project.disc_project(k),
+        track_index - first,
+        (k + 1, track_index + 1),
+        opts,
+    )
 }
 
-/// The file name of track `track_index` of a single CD, number `disc_number` of its project.
+/// The file name of track `track_index` of a single CD; `numbers` are that CD's number in its
+/// project and the track's number counted over the whole project.
 fn filename(
     project: &Project,
     track_index: usize,
-    disc_number: usize,
+    numbers: (usize, usize),
     opts: &AudioExportOptions,
 ) -> String {
+    let (disc_number, project_track) = numbers;
     let disc = project.disc();
     let track = project.tracks.get(track_index);
     let text = |f: fn(&crate::cdtext::TextFields) -> &String| {
@@ -310,6 +329,8 @@ fn filename(
         Some(match name {
             "track" => number(n, spec),
             "disc" => number(disc_number, spec),
+            "disc_track" => number(project_track, spec),
+            "project" => opts.project_name.clone(),
             "title" => text(|t| &t.title),
             "performer" => {
                 let p = text(|t| &t.performer);
@@ -453,18 +474,17 @@ pub fn export_tracks(
     let discs: Vec<Project> = (0..project.disc_count())
         .map(|k| project.disc_project(k))
         .collect();
-    // (CD, track on that CD) for every track of the project.
-    let tracks: Vec<(usize, usize)> = discs
+    // (track over the project, (CD, track on that CD)) for every track exported.
+    let tracks: Vec<(usize, (usize, usize))> = discs
         .iter()
         .enumerate()
         .flat_map(|(k, d)| (0..d.tracks.len()).map(move |i| (k, i)))
         .enumerate()
         .filter(|(n, _)| opts.only.is_empty() || opts.only.contains(n))
-        .map(|(_, t)| t)
         .collect();
     let regions = tracks
         .iter()
-        .map(|&(k, i)| track_region(&discs[k], i, opts))
+        .map(|&(_, (k, i))| track_region(&discs[k], i, opts))
         .collect::<Result<Vec<_>>>()?;
     let total: u64 = regions
         .iter()
@@ -473,9 +493,9 @@ pub fn export_tracks(
     let mut done = 0u64;
     let mut used = HashSet::new();
     let mut paths = Vec::new();
-    for (&(k, i), (from, to)) in tracks.iter().zip(regions) {
+    for (&(n, (k, i)), (from, to)) in tracks.iter().zip(regions) {
         let disc = &discs[k];
-        let name = filename(disc, i, k + 1, opts);
+        let name = filename(disc, i, (k + 1, n + 1), opts);
         let path = dir.join(unique_name(&name, &mut used));
         let tags = track_tags(disc, i, opts)?;
         let len = to.saturating_sub(from) as u64;
@@ -839,6 +859,28 @@ impl Sink for AiffSink {
     }
 }
 
+/// Encoder settings and block size close to the reference encoder's level 0 to 8.
+fn flac_config(level: u8) -> (flacenc::config::Encoder, usize) {
+    let mut c = flacenc::config::Encoder::default();
+    let block = if level <= 2 { 1_152 } else { 4_096 };
+    c.block_size = block;
+    let stereo = !matches!(level, 0 | 3);
+    c.stereo_coding.use_leftside = stereo;
+    c.stereo_coding.use_rightside = stereo;
+    c.stereo_coding.use_midside = stereo;
+    c.subframe_coding.use_lpc = level >= 3;
+    c.subframe_coding.qlpc.lpc_order = match level {
+        0..=3 => 6,
+        4 | 5 => 8,
+        6 => 10,
+        _ => 12,
+    };
+    if matches!(level, 2 | 8) {
+        c.subframe_coding.fixed.order_sel = flacenc::config::OrderSel::BitCount;
+    }
+    (c, block)
+}
+
 /// Streams FLAC frames, then fills in STREAMINFO once totals and the MD5 are known.
 struct FlacSink {
     path: PathBuf,
@@ -851,6 +893,7 @@ struct FlacSink {
     pending: Vec<i32>,
     frame_number: usize,
     frame_sizes: (usize, usize),
+    block: usize,
 }
 
 impl FlacSink {
@@ -858,9 +901,8 @@ impl FlacSink {
         let flac_err = |e: &dyn std::fmt::Display| bad(path, format!("FLAC encoder: {e}"));
         let bits = opts.bit_depth as usize;
         let info = StreamInfo::new(opts.sample_rate as usize, 2, bits).map_err(|e| flac_err(&e))?;
-        let config = flacenc::config::Encoder::default()
-            .into_verified()
-            .map_err(|(_, e)| flac_err(&e))?;
+        let (config, block) = flac_config(opts.flac_level);
+        let config = config.into_verified().map_err(|(_, e)| flac_err(&e))?;
 
         let mut blocks: Vec<(u8, Vec<u8>)> = Vec::new();
         if opts.write_vorbis_comments {
@@ -891,11 +933,12 @@ impl FlacSink {
             quantizer: quantizer(opts),
             config,
             info,
-            framebuf: FrameBuf::with_size(2, FLAC_BLOCK).map_err(|e| flac_err(&e))?,
+            framebuf: FrameBuf::with_size(2, block).map_err(|e| flac_err(&e))?,
             context: Context::new(bits, 2),
-            pending: Vec::with_capacity(4 * FLAC_BLOCK),
+            pending: Vec::with_capacity(4 * block),
             frame_number: 0,
             frame_sizes: (usize::MAX, 0),
+            block,
         })
     }
 
@@ -931,7 +974,7 @@ impl Sink for FlacSink {
             let v = self.quantizer.quantize(s);
             self.pending.push(v);
         }
-        let block = 2 * FLAC_BLOCK;
+        let block = 2 * self.block;
         let mut at = 0;
         let pending = std::mem::take(&mut self.pending);
         while pending.len() - at >= block {
@@ -950,7 +993,7 @@ impl Sink for FlacSink {
         let path = self.path.clone();
         let err = |e: &dyn std::fmt::Display| bad(&path, format!("FLAC encoder: {e}"));
         let mut info = self.info.clone();
-        info.set_block_sizes(FLAC_BLOCK, FLAC_BLOCK)
+        info.set_block_sizes(self.block, self.block)
             .map_err(|e| err(&e))?;
         if self.frame_number > 0 {
             info.set_frame_sizes(self.frame_sizes.0, self.frame_sizes.1)
