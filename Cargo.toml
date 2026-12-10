@@ -1,0 +1,20 @@
+[workspace]
+resolver = "2"
+members = ["crates/wyvern-core", "crates/wyvern-cli"]
+default-members = ["crates/wyvern-core", "crates/wyvern-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "UNLICENSED"
+publish = false
+
+[workspace.dependencies]
+wyvern-core = { path = "crates/wyvern-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+anyhow = "1"
+
+[profile.dev.package."*"]
+opt-level = 2
