@@ -53,8 +53,8 @@
     <button
       class="ghost icon"
       class:on={doc?.cycle}
-      title="Cycle the selected range{key('cycle')}. Drag on the ruler to set it."
-      onclick={() => doc && (doc.cycle = !doc.cycle)}><Icon name="cycle" /></button
+      title="Cycle the range set on the ruler{key('cycle')}. Drag on the ruler to set it."
+      onclick={() => app.toggleCycle()}><Icon name="cycle" /></button
     >
     <button
       class="ghost icon"

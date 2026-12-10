@@ -333,7 +333,7 @@
     play: () => app.toggle(),
     "prev-marker": prevMarker,
     "next-marker": nextMarker,
-    cycle: () => doc && (doc.cycle = !doc.cycle),
+    cycle: () => app.toggleCycle(),
     transition: () => doc?.selection.kind === "track" && app.previewTransition(doc.selection.index),
     "zoom-in": () => timeline.zoom(0.6),
     "zoom-out": () => timeline.zoom(1 / 0.6),

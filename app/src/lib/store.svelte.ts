@@ -1,6 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { api, type UpdateCheck } from "./api";
-import { RATE, SPF } from "./time";
+import { RATE, roundToFrame, SPF } from "./time";
 import type { Album, ImportOptions, Issue, Meters, Project, ProjectSettings, TextKey } from "./types";
 import { emptyProject, defaultProjectSettings } from "./types";
 
@@ -31,7 +31,10 @@ export interface Settings {
   /** Seconds played either side of a fade when auditioning it in the fade editor. */
   fadePre: number;
   fadePost: number;
+  /** Turning on cycle with no range set cycles the seconds around the playhead. */
   autoCycle: boolean;
+  autoCycleBefore: number;
+  autoCycleAfter: number;
   previewSeconds: number;
   verifyAfterWrite: boolean;
   zipAfterWrite: boolean;
@@ -131,6 +134,8 @@ export const defaultSettings = (): Settings => ({
   fadePre: 2,
   fadePost: 2,
   autoCycle: false,
+  autoCycleBefore: 5,
+  autoCycleAfter: 5,
   previewSeconds: 10,
   verifyAfterWrite: true,
   zipAfterWrite: false,
@@ -644,6 +649,17 @@ class App {
   stop() {
     api.stop();
     this.playing = false;
+  }
+
+  toggleCycle() {
+    const d = this.doc;
+    if (!d) return;
+    d.cycle = !d.cycle;
+    if (d.cycle && !d.loop && this.settings.autoCycle) {
+      const at = d.playhead;
+      d.loop = [roundToFrame(Math.max(0, at - this.settings.autoCycleBefore * RATE)), roundToFrame(at + this.settings.autoCycleAfter * RATE)];
+    }
+    if (this.playing) api.setLoop(d.cycle && d.loop ? d.loop : null);
   }
 
   toggle() {
