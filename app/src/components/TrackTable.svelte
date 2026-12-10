@@ -125,6 +125,33 @@
     });
   }
 
+  /** Moves the end of CD k: the lead-out of the last CD, or the start of the next CD's pause. */
+  function commitEnd(k: number, text: string, input: HTMLInputElement) {
+    if (!doc) return;
+    const o = doc.discStart(k);
+    const cur = doc.discEnd(k);
+    const parsed = parseMsf(text);
+    if (parsed == null) {
+      input.value = msf(cur - o);
+      return;
+    }
+    const f = parsed + o;
+    const last = doc.discTracks(k)[1];
+    const lt = doc.project.tracks[last - 1];
+    const next = doc.project.tracks[last];
+    const lo = Math.max(lt.start, ...lt.indexes) + 1;
+    // The next CD keeps the 2-second pause its first track needs.
+    const hi = next ? Math.max(lo, next.start - 150) : Infinity;
+    const nf = Math.max(lo, Math.min(hi, f));
+    if (nf !== f) app.notify("info", `The end of the CD was kept ${nf === lo ? "after its last marker" : "2 seconds before the next CD's first track"}, at ${msf(nf - o)}.`);
+    input.value = msf(nf - o);
+    if (nf === cur) return;
+    doc.edit("Move end", (p) => {
+      if (next) p.tracks[last].pregap = nf;
+      else p.end = nf;
+    });
+  }
+
   function commitPause(i: number, text: string, input: HTMLInputElement) {
     if (!doc) return;
     const t = doc.project.tracks[i];
@@ -166,7 +193,7 @@
       const col = [...cell.parentElement!.children].indexOf(cell);
       let row = cell.parentElement as HTMLElement | null;
       do row = (e.key === "ArrowDown" ? row?.nextElementSibling : row?.previousElementSibling) as HTMLElement | null;
-      while (row && !row.classList.contains("track") && !row.classList.contains("album"));
+      while (row && !["track", "album", "end"].some((c) => row!.classList.contains(c)));
       const next = row?.children[col]?.querySelector("input");
       if (next) {
         e.preventDefault();
@@ -453,6 +480,27 @@
               </tr>
             {/each}
           {/each}
+          {#if last > first}
+            {@const end = msf(doc.discEnd(k) - doc.discStart(k))}
+            <tr class="end">
+              <td class="num"><span class="sub">End</span></td>
+              {#each cols as c (c.key)}
+                <td class={c.key}>
+                  {#if c.key === "start" || (c.key === "title" && !doc.columns.start)}
+                    <input
+                      class="mono"
+                      value={end}
+                      title="Where the CD ends (its lead-out), in minutes:seconds:frames"
+                      onblur={(e) => commitEnd(k, e.currentTarget.value, e.currentTarget)}
+                      onkeydown={(e) => key(e, end)}
+                    />
+                  {:else if c.key === "title"}
+                    <span class="ro sublabel">{discs.length > 1 ? `End of CD ${k + 1}` : "End of the disc"}</span>
+                  {/if}
+                </td>
+              {/each}
+            </tr>
+          {/if}
         {/each}
       </tbody>
     </table>
@@ -591,7 +639,8 @@
     background: color-mix(in srgb, var(--panel) 70%, transparent);
     border-bottom: 1px solid var(--line);
   }
-  tr.index td {
+  tr.index td,
+  tr.end td {
     height: 26px;
   }
   tr.discrow td {
