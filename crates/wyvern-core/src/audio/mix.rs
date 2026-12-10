@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use super::pcm::PcmReader;
 use crate::Result;
 use crate::ddp::SampleSource;
+use crate::fade::FadeShape;
 use crate::project::{Clip, Fade, Project};
 
 pub fn db_to_gain(db: f64) -> f64 {
@@ -24,6 +25,8 @@ struct MixClip {
     gain: f32,
     fade_in: Fade,
     fade_out: Fade,
+    in_shape: FadeShape,
+    out_shape: FadeShape,
 }
 
 impl MixClip {
@@ -34,8 +37,10 @@ impl MixClip {
             offset: c.offset,
             length: c.length,
             gain: db_to_gain(c.gain_db) as f32,
-            fade_in: c.fade_in,
-            fade_out: c.fade_out,
+            fade_in: c.fade_in.clone(),
+            fade_out: c.fade_out.clone(),
+            in_shape: FadeShape::new(&c.fade_in),
+            out_shape: FadeShape::new(&c.fade_out),
         }
     }
 
@@ -43,16 +48,12 @@ impl MixClip {
     fn envelope(&self, i: u64) -> f32 {
         let mut g = self.gain as f64;
         if i < self.fade_in.length {
-            g *= self
-                .fade_in
-                .curve
-                .gain(i as f64 / self.fade_in.length as f64);
+            g *= self.in_shape.gain(i as f64 / self.fade_in.length as f64);
         }
         let from_end = self.length - i;
         if from_end <= self.fade_out.length {
             g *= self
-                .fade_out
-                .curve
+                .out_shape
                 .gain(from_end as f64 / (self.fade_out.length + 1) as f64);
         }
         g as f32

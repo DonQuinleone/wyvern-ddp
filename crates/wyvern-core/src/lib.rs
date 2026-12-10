@@ -6,6 +6,7 @@ pub mod ddp;
 pub mod disc;
 pub mod error;
 pub mod export;
+pub mod fade;
 pub mod import;
 pub mod markers;
 pub mod msf;

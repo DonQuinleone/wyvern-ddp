@@ -98,27 +98,41 @@ pub enum FadeCurve {
     Exponential,
     Logarithmic,
     SCurve,
+    Cosine,
+    ExponentialSteep,
+    LogarithmicSteep,
+    /// Drawn as points; see [`Fade::points`].
+    Custom,
 }
 
 impl FadeCurve {
-    /// Gain for position `t` in 0..=1 of a fade-in.
+    /// Gain for position `t` in 0..=1 of a fade-in. A custom curve needs its points, so on its
+    /// own it is linear; use [`crate::fade::FadeShape`] to evaluate a whole fade.
     pub fn gain(self, t: f64) -> f64 {
         let t = t.clamp(0.0, 1.0);
         match self {
-            Self::Linear => t,
+            Self::Linear | Self::Custom => t,
             Self::EqualPower => (t * std::f64::consts::FRAC_PI_2).sin(),
             Self::Exponential => t * t,
             Self::Logarithmic => 1.0 - (1.0 - t) * (1.0 - t),
             Self::SCurve => (1.0 - (t * std::f64::consts::PI).cos()) / 2.0,
+            Self::Cosine => 1.0 - (t * std::f64::consts::FRAC_PI_2).cos(),
+            Self::ExponentialSteep => t * t * t,
+            Self::LogarithmicSteep => 1.0 - (1.0 - t).powi(3),
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Fade {
     /// Length in samples.
     pub length: u64,
     pub curve: FadeCurve,
+    /// Inner points of a custom curve as [time, gain] in 0..=1, with time measured from the
+    /// silent end, so a fade-out stores the mirror image of what is drawn. The curve always
+    /// runs from (0, 0) to (1, 1).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub points: Vec<[f64; 2]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
