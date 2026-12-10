@@ -173,6 +173,40 @@ pub fn region_peak(project: &Project, source: u64, offset: u64, length: u64) -> 
     Ok((gain_to_db(sp as f64), gain_to_db(tpk as f64)))
 }
 
+/// First sample in `from..to` (counted from the project's 00:00:00) where the mix is not
+/// digital silence. Only clips that overlap the range are opened.
+pub fn first_audio(project: &Project, from: u64, to: u64) -> Result<Option<u64>> {
+    let origin = crate::msf::frames_to_samples(project.origin);
+    let (a, b) = (origin + from, origin + to);
+    let clips: Vec<_> = project
+        .audible_clips()
+        .filter(|c| c.position < b && c.end() > a)
+        .cloned()
+        .collect();
+    if clips.is_empty() {
+        return Ok(None);
+    }
+    let overlapping = Project {
+        clips,
+        sources: project.sources.clone(),
+        lanes: project.lanes.clone(),
+        origin: project.origin,
+        ..Default::default()
+    };
+    let mut mixer = Mixer::new(&overlapping)?;
+    let mut buf = vec![0f32; 2 * 44_100];
+    let mut pos = from;
+    while pos < to {
+        let n = (to - pos).min(44_100) as usize;
+        mixer.render(pos, &mut buf[..2 * n])?;
+        if let Some(i) = buf[..2 * n].iter().position(|s| *s != 0.0) {
+            return Ok(Some(pos + i as u64 / 2));
+        }
+        pos += n as u64;
+    }
+    Ok(None)
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Pause {
     pub start: u64,

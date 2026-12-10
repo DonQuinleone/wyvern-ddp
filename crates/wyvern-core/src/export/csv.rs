@@ -70,32 +70,44 @@ fn text_cells(t: &TextFields) -> [&str; 6] {
     ]
 }
 
-/// The table with one row for the album and one per index marker (pregaps included).
+/// The table with one row for the album and one per index marker (pregaps included). A
+/// multi-CD project gets a leading CD column and an album row per CD.
 pub fn table_csv(project: &Project) -> String {
-    let disc = project.disc();
+    let discs = project.disc_count();
     let mut out = String::new();
-    line(
-        &mut out,
-        &[
-            "Track",
-            "Index",
-            "CD Time",
-            "Duration",
-            "UPC/EAN",
-            "ISRC",
-            "Title",
-            "Performer",
-            "Songwriter",
-            "Composer",
-            "Arranger",
-            "Message",
-        ],
-    );
+    let mut head = vec![
+        "Track",
+        "Index",
+        "CD Time",
+        "Duration",
+        "UPC/EAN",
+        "ISRC",
+        "Title",
+        "Performer",
+        "Songwriter",
+        "Composer",
+        "Arranger",
+        "Message",
+    ];
+    if discs > 1 {
+        head.insert(0, "CD");
+    }
+    line(&mut out, &head);
+    for k in 0..discs {
+        let cd = (discs > 1).then(|| (k + 1).to_string());
+        disc_rows(&mut out, &project.disc_project(k), cd.as_deref());
+    }
+    out
+}
+
+fn disc_rows(out: &mut String, project: &Project, cd: Option<&str>) {
+    let mut line = |cells: Vec<&str>| line(out, &cd.into_iter().chain(cells).collect::<Vec<_>>());
+    let disc = project.disc();
     let total = Msf::from_frames(disc.lead_out).to_string();
     let upc = disc.upc.clone().unwrap_or_default();
     let mut album = vec!["Album", "", "", &total, &upc, ""];
     album.extend(text_cells(&project.album.text));
-    line(&mut out, &album);
+    line(album);
     for row in index_rows(project) {
         let track = format!("{:02}", row.track + 1);
         let index = format!("{:02}", row.index);
@@ -115,7 +127,6 @@ pub fn table_csv(project: &Project) -> String {
         };
         let mut cells = vec![track.as_str(), &index, &time, &duration, "", &isrc];
         cells.extend(text_cells(text));
-        line(&mut out, &cells);
+        line(cells);
     }
-    out
 }

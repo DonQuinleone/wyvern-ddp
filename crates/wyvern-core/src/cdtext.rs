@@ -1,5 +1,5 @@
 //! CD-Text in the lead-in R-W subcode, as stored in a DDP's CDTEXT.BIN: 18-byte packs
-//! (4 header bytes, 12 payload bytes, CRC-16) in one block of ISO 8859-1 text.
+//! (4 header bytes, 12 payload bytes, CRC-16) in one block of ISO 8859-1 or MS-JIS text.
 
 use serde::{Deserialize, Serialize};
 
@@ -9,6 +9,45 @@ pub const PACK_LEN: usize = 18;
 const PAYLOAD_LEN: usize = 12;
 const MAX_PACKS: usize = 256;
 pub const LANGUAGE_ENGLISH: u8 = 0x09;
+pub const LANGUAGE_JAPANESE: u8 = 0x69;
+
+/// Character code of the text packs, stored in the block's size information.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Charset {
+    #[default]
+    Latin1,
+    /// Shift-JIS as used on Japanese releases: every character takes two bytes.
+    MsJis,
+}
+
+impl Charset {
+    pub fn code(self) -> u8 {
+        match self {
+            Self::Latin1 => 0x00,
+            Self::MsJis => 0x80,
+        }
+    }
+
+    pub fn from_code(code: u8) -> Self {
+        if code == 0x80 {
+            Self::MsJis
+        } else {
+            Self::Latin1
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Latin1 => "ISO 8859-1",
+            Self::MsJis => "MS-JIS",
+        }
+    }
+
+    fn double_byte(self) -> bool {
+        self == Self::MsJis
+    }
+}
 
 /// Text pack types 0x80 to 0x85, in order.
 pub const TEXT_FIELDS: [&str; 6] = [
@@ -108,6 +147,7 @@ pub struct CdText {
     pub genre: Option<Genre>,
     pub first_track: u8,
     pub language: u8,
+    pub charset: Charset,
 }
 
 impl CdText {
@@ -153,6 +193,91 @@ fn from_latin1(b: &[u8]) -> String {
     b.iter().map(|&c| c as char).collect()
 }
 
+/// Converts text to MS-JIS with every character two bytes wide. Printable ASCII becomes its
+/// full-width form: a single-byte character would shift the rest of the block by one byte, so
+/// a later two-byte character could be cut across packs and the two-byte terminator misread.
+pub fn to_ms_jis(s: &str) -> Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(s.len() * 2);
+    let mut buf = [0u8; 4];
+    for c in s.chars() {
+        let wide = match c {
+            ' ' => '\u{3000}',
+            '!'..='~' => char::from_u32(c as u32 - 0x21 + 0xFF01).unwrap_or(c),
+            c => c,
+        };
+        let (bytes, _, unmappable) = encoding_rs::SHIFT_JIS.encode(wide.encode_utf8(&mut buf));
+        if unmappable || bytes.len() != 2 {
+            return Err(Error::CdText(format!(
+                "\"{c}\" in \"{s}\" cannot be written as MS-JIS CD-Text"
+            )));
+        }
+        out.extend_from_slice(&bytes);
+    }
+    Ok(out)
+}
+
+/// Encodes one string in the block's character code, without its terminator.
+pub fn encode_text(s: &str, charset: Charset) -> Result<Vec<u8>> {
+    match charset {
+        Charset::Latin1 => to_latin1(s),
+        Charset::MsJis => to_ms_jis(s),
+    }
+}
+
+fn decode_text(b: &[u8], charset: Charset) -> String {
+    match charset {
+        Charset::Latin1 => from_latin1(b),
+        Charset::MsJis => encoding_rs::SHIFT_JIS
+            .decode_without_bom_handling(b)
+            .0
+            .into_owned(),
+    }
+}
+
+/// Splits a pack type's byte stream at its terminators: one zero byte, or two for double-byte
+/// text, where a Shift-JIS lead byte always takes the following byte with it.
+fn split_strings(bytes: &[u8], charset: Charset) -> Vec<&[u8]> {
+    if !charset.double_byte() {
+        return bytes.split(|&b| b == 0).collect();
+    }
+    let mut out = Vec::new();
+    let (mut start, mut i) = (0, 0);
+    while i < bytes.len() {
+        match bytes[i] {
+            0 => {
+                out.push(&bytes[start..i]);
+                i += if bytes.get(i + 1) == Some(&0) { 2 } else { 1 };
+                start = i;
+            }
+            0x81..=0x9F | 0xE0..=0xFC => i += 2,
+            _ => i += 1,
+        }
+    }
+    out.push(&bytes[start.min(bytes.len())..]);
+    out
+}
+
+/// Every text field that the block's character code cannot hold, as (track index or `None`
+/// for the album, field name, reason).
+pub fn unencodable(text: &CdText) -> Vec<(Option<usize>, &'static str, String)> {
+    let mut out = Vec::new();
+    let all = std::iter::once((None, &text.album))
+        .chain(text.tracks.iter().enumerate().map(|(i, t)| (Some(i), t)));
+    for (track, fields) in all {
+        for (k, name) in TEXT_FIELDS.iter().enumerate() {
+            if let Err(e) = encode_text(fields.get(k), text.charset) {
+                out.push((track, *name, e.to_string()));
+            }
+        }
+    }
+    if let Some(g) = &text.genre
+        && let Err(e) = to_latin1(&g.text)
+    {
+        out.push((None, "genre", e.to_string()));
+    }
+    out
+}
+
 struct PackWriter {
     packs: Vec<[u8; PACK_LEN]>,
     counts: [u8; 16],
@@ -160,14 +285,21 @@ struct PackWriter {
 
 impl PackWriter {
     /// Emits a byte stream where each byte is tagged with (track, position within its string).
-    fn emit(&mut self, pack_type: u8, stream: &[(u8, u8, usize)]) -> Result<()> {
+    /// Double-byte streams have only whole two-byte characters at even offsets, so a pack
+    /// boundary never falls inside one.
+    fn emit(&mut self, pack_type: u8, stream: &[(u8, u8, usize)], double: bool) -> Result<()> {
         for chunk in stream.chunks(PAYLOAD_LEN) {
             let (_, track, pos) = chunk[0];
             let mut p = [0u8; PACK_LEN];
             p[0] = pack_type;
             p[1] = track;
             p[2] = self.packs.len() as u8;
-            p[3] = pos.min(15) as u8;
+            // The character position counts characters, two bytes each in double-byte text.
+            p[3] = if double {
+                0x80 | (pos / 2).min(15) as u8
+            } else {
+                pos.min(15) as u8
+            };
             for (i, (b, _, _)) in chunk.iter().enumerate() {
                 p[4 + i] = *b;
             }
@@ -224,8 +356,11 @@ pub fn encode(text: &CdText) -> Result<Vec<u8>> {
             } else {
                 text.first_track + (i as u8 - 1)
             };
-            let mut bytes = to_latin1(fields.get(field))?;
+            let mut bytes = encode_text(fields.get(field), text.charset)?;
             bytes.push(0);
+            if text.charset.double_byte() {
+                bytes.push(0);
+            }
             stream.extend(
                 bytes
                     .into_iter()
@@ -233,7 +368,7 @@ pub fn encode(text: &CdText) -> Result<Vec<u8>> {
                     .map(|(pos, b)| (b, track, pos)),
             );
         }
-        w.emit(PT_TITLE + field as u8, &stream)?;
+        w.emit(PT_TITLE + field as u8, &stream, text.charset.double_byte())?;
     }
 
     if let Some(genre) = text
@@ -249,7 +384,7 @@ pub fn encode(text: &CdText) -> Result<Vec<u8>> {
             .enumerate()
             .map(|(pos, b)| (b, 0, pos))
             .collect();
-        w.emit(PT_GENRE, &stream)?;
+        w.emit(PT_GENRE, &stream, false)?;
     }
 
     // Three size-information packs describe the block.
@@ -260,7 +395,7 @@ pub fn encode(text: &CdText) -> Result<Vec<u8>> {
         ));
     }
     let mut info = [0u8; 36];
-    info[0] = 0x00; // ISO 8859-1
+    info[0] = text.charset.code();
     info[1] = text.first_track;
     info[2] = last_track as u8;
     info[3] = 0x00; // no copy protection flags
@@ -327,6 +462,7 @@ pub fn decode(data: &[u8]) -> Result<Decoded> {
         ));
     }
     let charset = size_info[0];
+    let code = Charset::from_code(charset);
     let first_track = size_info[1].max(1);
     let last_track = size_info[2].max(first_track);
     let mut text = CdText {
@@ -335,6 +471,7 @@ pub fn decode(data: &[u8]) -> Result<Decoded> {
         genre: None,
         first_track,
         language: size_info[28],
+        charset: code,
     };
     for (pack_type, start_track, bytes) in streams {
         if pack_type == PT_GENRE {
@@ -361,13 +498,13 @@ pub fn decode(data: &[u8]) -> Result<Decoded> {
             (start_track as usize).saturating_sub(first_track as usize) + 1
         };
         let mut previous = String::new();
-        let mut parts = bytes.split(|&b| b == 0).peekable();
+        let mut parts = split_strings(&bytes, code).into_iter().peekable();
         while let Some(part) = parts.next() {
             if parts.peek().is_none() || slot >= nslots {
                 break; // text after the last terminator is padding
             }
-            let mut s = from_latin1(part);
-            if s == "\t" {
+            let mut s = decode_text(part, code);
+            if s == "\t" || s == "\t\t" {
                 s = previous.clone();
             }
             if slot == 0 {
@@ -420,6 +557,7 @@ mod tests {
             }),
             first_track: 1,
             language: LANGUAGE_ENGLISH,
+            charset: Charset::Latin1,
         };
         t.tracks[0].title = "One".into();
         t.tracks[2].title = "Three".into();
@@ -428,5 +566,90 @@ mod tests {
         let d = decode(&bin).unwrap();
         assert!(d.bad_crc.is_empty());
         assert_eq!(d.text, t);
+    }
+
+    fn japanese() -> CdText {
+        let mut t = CdText {
+            album: TextFields {
+                title: "東京の夜明けと長い長い帰り道".into(),
+                performer: "山田花子".into(),
+                ..Default::default()
+            },
+            tracks: vec![TextFields::default(); 3],
+            genre: None,
+            first_track: 1,
+            language: LANGUAGE_JAPANESE,
+            charset: Charset::MsJis,
+        };
+        t.tracks[0].title = "さくら".into();
+        t.tracks[1].title = "夏祭り、ふたたび".into();
+        t.tracks[2].title = "雪".into();
+        t.tracks[2].performer = "山田花子".into();
+        t
+    }
+
+    #[test]
+    fn ms_jis_round_trip() {
+        let t = japanese();
+        let bin = encode(&t).unwrap();
+        let d = decode(&bin).unwrap();
+        assert!(d.bad_crc.is_empty());
+        assert_eq!(d.charset, 0x80);
+        assert_eq!(d.text, t);
+    }
+
+    #[test]
+    fn ms_jis_packs_are_double_byte() {
+        let bin = encode(&japanese()).unwrap();
+        let packs: Vec<&[u8]> = bin.chunks(PACK_LEN).collect();
+        let sizes: Vec<&&[u8]> = packs.iter().filter(|p| p[0] == PT_SIZE).collect();
+        assert_eq!(sizes[0][4], 0x80, "character code in the size information");
+        assert_eq!(sizes[2][4 + 4], LANGUAGE_JAPANESE);
+        let mut titles = Vec::new();
+        for p in &packs {
+            if p[0] <= 0x85 {
+                assert_eq!(p[3] & 0x80, 0x80, "DBCC flag on text packs");
+                // Each payload decodes on its own: no character is cut across packs.
+                let (_, _, bad) = encoding_rs::SHIFT_JIS.decode(&p[4..16]);
+                assert!(!bad, "pack {:02X?} splits a character", &p[4..16]);
+            } else {
+                assert_eq!(p[3] & 0x80, 0);
+            }
+            if p[0] == PT_TITLE {
+                titles.push(*p);
+            }
+        }
+        // The 14-character album title fills two packs (6 characters each) and part of a third.
+        assert_eq!(titles[1][3] & 0x0F, 6);
+        assert_eq!(titles[2][3] & 0x0F, 12);
+        // Strings end in two zero bytes: the album title's 28 bytes are followed by 00 00.
+        let stream: Vec<u8> = titles.iter().flat_map(|p| p[4..16].to_vec()).collect();
+        assert_eq!(&stream[28..30], &[0, 0]);
+        assert_eq!(
+            &stream[30..32],
+            &[0x82, 0xB3],
+            "track 1 title starts with さ"
+        );
+    }
+
+    #[test]
+    fn ms_jis_widens_ascii_and_rejects_what_it_cannot_hold() {
+        assert_eq!(to_ms_jis("AB 1").unwrap(), to_ms_jis("ＡＢ　１").unwrap());
+        assert_eq!(to_ms_jis("~").unwrap().len(), 2);
+        assert!(
+            to_ms_jis("ｶﾀｶﾅ").is_err(),
+            "half-width katakana is single-byte"
+        );
+        assert!(to_ms_jis("Café").is_err());
+        let mut t = japanese();
+        t.tracks[1].composer = "Ünal".into();
+        t.album.title = "Ｃａｆé".into();
+        let bad = unencodable(&t);
+        assert_eq!(
+            bad.iter().map(|b| (b.0, b.1)).collect::<Vec<_>>(),
+            vec![(None, "title"), (Some(1), "composer")]
+        );
+        t.charset = Charset::Latin1;
+        assert_eq!(unencodable(&t).len(), 6);
     }
 }

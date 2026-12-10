@@ -213,6 +213,7 @@ pub fn verify(dir: &Path, progress: &mut dyn FnMut(f32)) -> (Report, Option<DdpI
                 let level = match i.severity {
                     validate::Severity::Error => Level::Error,
                     validate::Severity::Warning => Level::Warning,
+                    validate::Severity::Info => Level::Ok,
                 };
                 r.add(level, i.message.clone());
             }
@@ -254,7 +255,7 @@ pub fn verify(dir: &Path, progress: &mut dyn FnMut(f32)) -> (Report, Option<DdpI
                         ),
                     );
                 }
-                if ct.charset != 0x00 && ct.charset != 0x01 {
+                if !matches!(ct.charset, 0x00 | 0x01 | 0x80) {
                     r.add(
                         Level::Warning,
                         format!("CD-Text character set code 0x{:02X}", ct.charset),

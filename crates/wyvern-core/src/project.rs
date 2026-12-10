@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::cdtext::{CdText, Genre, LANGUAGE_ENGLISH, TextFields};
+use crate::cdtext::{CdText, Charset, Genre, LANGUAGE_ENGLISH, TextFields};
 use crate::codes;
 use crate::disc::{Disc, DiscTrack};
 use crate::error::IoContext;
@@ -24,6 +24,7 @@ pub struct Album {
     pub upc: String,
     pub genre: Option<Genre>,
     pub language: u8,
+    pub charset: Charset,
     pub master_id: String,
     pub cover: Option<PathBuf>,
 }
@@ -35,6 +36,7 @@ impl Default for Album {
             upc: String::new(),
             genre: None,
             language: LANGUAGE_ENGLISH,
+            charset: Charset::Latin1,
             master_id: String::new(),
             cover: None,
         }
@@ -167,6 +169,13 @@ pub struct Track {
     pub copy_permitted: bool,
     #[serde(default)]
     pub pre_emphasis: bool,
+    /// Set when this track starts another CD of the project; holds that CD's album data.
+    /// Ignored on the first track, whose CD uses [`Project::album`].
+    #[serde(default)]
+    pub new_disc: Option<Album>,
+    /// Audio before index 01 of a CD's first track is a deliberate hidden track (in index 00).
+    #[serde(default)]
+    pub hidden_audio: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -183,6 +192,22 @@ pub struct Project {
     pub next_id: u64,
     #[serde(default)]
     pub settings: ProjectSettings,
+    /// Timeline frame of this project's 00:00:00. It is not 0 only for a CD taken out of a
+    /// multi-CD project by [`Project::disc_project`], whose markers count from its own start
+    /// while its clips stay where they are on the shared timeline.
+    #[serde(skip)]
+    pub origin: u32,
+}
+
+/// Where one CD of a project lies on the timeline.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscSpan {
+    /// The CD's tracks, as indexes into [`Project::tracks`].
+    pub tracks: std::ops::Range<usize>,
+    /// Timeline frame of the CD's 00:00:00: its first track's index 00.
+    pub start: u32,
+    /// Timeline frame of its lead-out: the next CD's start, or the project's end.
+    pub end: u32,
 }
 
 /// Choices that belong to one disc rather than to the app: they travel with the project file.
@@ -240,6 +265,7 @@ impl Default for Project {
             end: FIRST_PREGAP,
             next_id: 2,
             settings: ProjectSettings::default(),
+            origin: 0,
         }
     }
 }
@@ -282,7 +308,119 @@ impl Project {
         })
     }
 
-    /// The disc as it will be written, with codes normalised where they are valid.
+    /// The CDs of the project in order. A project with no tracks is one empty CD.
+    pub fn disc_spans(&self) -> Vec<DiscSpan> {
+        let mut firsts: Vec<usize> = vec![0];
+        firsts.extend((1..self.tracks.len()).filter(|&i| self.tracks[i].new_disc.is_some()));
+        let starts: Vec<u32> = firsts
+            .iter()
+            .map(|&i| match (i, self.tracks.get(i)) {
+                (1.., Some(t)) => t.pregap.filter(|p| *p <= t.start).unwrap_or(t.start),
+                _ => 0,
+            })
+            .collect();
+        (0..firsts.len())
+            .map(|k| DiscSpan {
+                tracks: firsts[k]..firsts.get(k + 1).copied().unwrap_or(self.tracks.len()),
+                start: starts[k],
+                end: starts.get(k + 1).copied().unwrap_or(self.end),
+            })
+            .collect()
+    }
+
+    pub fn disc_count(&self) -> usize {
+        1 + self
+            .tracks
+            .iter()
+            .skip(1)
+            .filter(|t| t.new_disc.is_some())
+            .count()
+    }
+
+    /// Index of the CD that holds track `i`.
+    pub fn disc_of_track(&self, i: usize) -> usize {
+        self.tracks
+            .iter()
+            .take(i + 1)
+            .skip(1)
+            .filter(|t| t.new_disc.is_some())
+            .count()
+    }
+
+    /// Album data of CD `k`.
+    pub fn disc_album(&self, k: usize) -> &Album {
+        let mut later = self
+            .tracks
+            .iter()
+            .skip(1)
+            .filter_map(|t| t.new_disc.as_ref());
+        match k {
+            0 => &self.album,
+            k => later.nth(k - 1).unwrap_or(&self.album),
+        }
+    }
+
+    /// Makes track `i` the first track of a new CD whose album data starts as a copy of CD 1's.
+    /// The new CD begins at the track's index 00, which needs to sit at least two seconds
+    /// before index 01: if it does not, the track and everything after it move later.
+    pub fn start_disc_at(&mut self, i: usize) {
+        if i == 0 || i >= self.tracks.len() || self.tracks[i].new_disc.is_some() {
+            return;
+        }
+        let t = &self.tracks[i];
+        let boundary = t.pregap.filter(|p| *p <= t.start).unwrap_or(t.start);
+        let by = FIRST_PREGAP.saturating_sub(t.start - boundary);
+        if by > 0 {
+            let from = crate::msf::frames_to_samples(boundary);
+            for c in self.clips.iter_mut().filter(|c| c.position >= from) {
+                c.position += crate::msf::frames_to_samples(by);
+            }
+            for t in &mut self.tracks[i..] {
+                t.start += by;
+                t.indexes.iter_mut().for_each(|x| *x += by);
+                t.pregap = t.pregap.map(|p| if p == boundary { p } else { p + by });
+            }
+            self.end += by;
+        }
+        self.tracks[i].pregap = Some(boundary);
+        self.tracks[i].new_disc = Some(self.album.clone());
+    }
+
+    /// CD `k` as a project of its own: its tracks and lead-out count from the CD's 00:00:00,
+    /// its album data is that CD's, and its audio is read from the shared timeline.
+    pub fn disc_project(&self, k: usize) -> Project {
+        let spans = self.disc_spans();
+        let Some(span) = spans.get(k) else {
+            return Project {
+                tracks: Vec::new(),
+                ..self.clone()
+            };
+        };
+        let at = |f: u32| f.saturating_sub(span.start);
+        let mut p = self.clone();
+        if k > 0 {
+            p.album = self.tracks[span.tracks.start]
+                .new_disc
+                .clone()
+                .unwrap_or_default();
+        }
+        p.tracks = self.tracks[span.tracks.clone()]
+            .iter()
+            .map(|t| Track {
+                pregap: t.pregap.map(at),
+                start: at(t.start),
+                indexes: t.indexes.iter().map(|x| at(*x)).collect(),
+                new_disc: None,
+                ..t.clone()
+            })
+            .collect();
+        p.end = at(span.end);
+        p.origin = self.origin + span.start;
+        p
+    }
+
+    /// The disc as it will be written, with codes normalised where they are valid. In a
+    /// multi-CD project, call it on [`Project::disc_project`]: it treats every track as one CD.
     pub fn disc(&self) -> Disc {
         let tracks: Vec<DiscTrack> = self
             .tracks
@@ -308,6 +446,7 @@ impl Project {
             genre: self.album.genre.clone(),
             first_track: 1,
             language: self.album.language,
+            charset: self.album.charset,
         };
         Disc {
             tracks,
@@ -338,8 +477,12 @@ impl Project {
                 s.converted = None;
             }
         }
-        if let Some(c) = p.album.cover.as_mut().filter(|c| c.is_relative()) {
-            *c = base.join(&*c);
+        let albums = std::iter::once(&mut p.album)
+            .chain(p.tracks.iter_mut().filter_map(|t| t.new_disc.as_mut()));
+        for c in albums.filter_map(|a| a.cover.as_mut()) {
+            if c.is_relative() {
+                *c = base.join(&*c);
+            }
         }
         Ok(p)
     }
@@ -353,10 +496,12 @@ impl Project {
                     s.path = rel.to_path_buf();
                 }
             }
-            if let Some(c) = p.album.cover.as_mut()
-                && let Ok(rel) = c.strip_prefix(base)
-            {
-                *c = rel.to_path_buf();
+            let albums = std::iter::once(&mut p.album)
+                .chain(p.tracks.iter_mut().filter_map(|t| t.new_disc.as_mut()));
+            for c in albums.filter_map(|a| a.cover.as_mut()) {
+                if let Ok(rel) = c.strip_prefix(base) {
+                    *c = rel.to_path_buf();
+                }
             }
         }
         let json = serde_json::to_string_pretty(&p)?;

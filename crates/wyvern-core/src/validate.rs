@@ -3,14 +3,17 @@
 
 use serde::Serialize;
 
+use crate::audio::analysis::first_audio;
 use crate::disc::Disc;
-use crate::msf::{FIRST_PREGAP, FRAMES_PER_SECOND, Msf};
+use crate::msf::{FIRST_PREGAP, FRAMES_PER_SECOND, Msf, frames_to_samples, samples_to_frames};
 use crate::project::Project;
 use crate::{cdtext, codes};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
+    /// Worth knowing, nothing to fix.
+    Info,
     Warning,
     Error,
 }
@@ -21,8 +24,13 @@ pub struct Issue {
     /// Stable identifier for the rule.
     pub code: &'static str,
     pub message: String,
-    /// 1-based track number the issue concerns.
+    /// Index of the track the issue concerns: into the disc's tracks for [`disc`], into the
+    /// project's tracks for [`project`].
     pub track: Option<usize>,
+    /// CD-Text field the issue concerns, such as "title".
+    pub field: Option<&'static str>,
+    /// Index of the CD the issue concerns, for [`project`].
+    pub disc: Option<usize>,
 }
 
 fn issue(severity: Severity, code: &'static str, track: Option<usize>, message: String) -> Issue {
@@ -31,6 +39,8 @@ fn issue(severity: Severity, code: &'static str, track: Option<usize>, message: 
         code,
         message,
         track,
+        field: None,
+        disc: None,
     }
 }
 
@@ -40,7 +50,7 @@ pub const RED_BOOK_MAX_FRAMES: u32 = 80 * 60 * FRAMES_PER_SECOND - 1;
 /// 99:59:74, the largest time the subcode can express.
 pub const ABSOLUTE_MAX_FRAMES: u32 = 100 * 60 * FRAMES_PER_SECOND - 1;
 
-use Severity::{Error, Warning};
+use Severity::{Error, Info, Warning};
 
 /// Rules for the disc layout and codes.
 pub fn disc(d: &Disc) -> Vec<Issue> {
@@ -68,7 +78,7 @@ pub fn disc(d: &Disc) -> Vec<Issue> {
         out.push(issue(
             Error,
             "first-pregap",
-            Some(1),
+            Some(0),
             format!(
                 "track 1 starts at {}, it must start at 00:02:00 or later",
                 Msf::from_frames(t.start)
@@ -84,7 +94,7 @@ pub fn disc(d: &Disc) -> Vec<Issue> {
             out.push(issue(
                 Error,
                 "pregap-order",
-                Some(no),
+                Some(i),
                 format!("track {no}: pregap starts after index 01"),
             ));
         }
@@ -92,7 +102,7 @@ pub fn disc(d: &Disc) -> Vec<Issue> {
             out.push(issue(
                 Error,
                 "track-order",
-                Some(no),
+                Some(i),
                 format!("track {no} starts before the previous track"),
             ));
         }
@@ -102,7 +112,7 @@ pub fn disc(d: &Disc) -> Vec<Issue> {
                 out.push(issue(
                     Error,
                     "index-order",
-                    Some(no),
+                    Some(i),
                     format!(
                         "track {no}: index {:02} is not after index {:02}",
                         k + 2,
@@ -116,7 +126,7 @@ pub fn disc(d: &Disc) -> Vec<Issue> {
             out.push(issue(
                 Error,
                 "too-many-indexes",
-                Some(no),
+                Some(i),
                 format!("track {no}: more than 99 indexes"),
             ));
         }
@@ -125,7 +135,7 @@ pub fn disc(d: &Disc) -> Vec<Issue> {
             out.push(issue(
                 Error,
                 "index-beyond-track",
-                Some(no),
+                Some(i),
                 format!("track {no}: an index lies beyond the end of the track"),
             ));
         }
@@ -133,7 +143,7 @@ pub fn disc(d: &Disc) -> Vec<Issue> {
             out.push(issue(
                 Error,
                 "track-too-short",
-                Some(no),
+                Some(i),
                 format!(
                     "track {no} is {} long, the minimum is 4 seconds",
                     Msf::from_frames(end - t.start)
@@ -143,7 +153,7 @@ pub fn disc(d: &Disc) -> Vec<Issue> {
         if let Some(isrc) = &t.isrc
             && let Err(e) = codes::normalize_isrc(isrc)
         {
-            out.push(issue(Error, "isrc", Some(no), format!("track {no}: {e}")));
+            out.push(issue(Error, "isrc", Some(i), format!("track {no}: {e}")));
         }
         previous_end = end;
     }
@@ -159,7 +169,7 @@ pub fn disc(d: &Disc) -> Vec<Issue> {
             out.push(issue(
                 Warning,
                 "isrc-duplicate",
-                Some(w[1].1),
+                Some(w[1].1 - 1),
                 format!("tracks {} and {} share ISRC {}", w[0].1, w[1].1, w[0].0),
             ));
         }
@@ -191,7 +201,22 @@ pub fn disc(d: &Disc) -> Vec<Issue> {
         out.push(issue(Error, "upc", None, e));
     }
     if let Some(t) = &d.cdtext {
-        if let Err(e) = cdtext::encode(t) {
+        let unencodable = cdtext::unencodable(t);
+        for (track, field, reason) in &unencodable {
+            let place = track.map_or("album".into(), |i| format!("track {}", i + 1));
+            out.push(Issue {
+                field: Some(field),
+                ..issue(
+                    Error,
+                    "cdtext-charset",
+                    *track,
+                    format!("{place} {field}: {reason}"),
+                )
+            });
+        }
+        if !unencodable.is_empty() {
+            // Already reported field by field.
+        } else if let Err(e) = cdtext::encode(t) {
             out.push(issue(Error, "cdtext", None, e.to_string()));
         } else if t.tracks.len() != n {
             out.push(issue(
@@ -229,21 +254,87 @@ pub fn disc(d: &Disc) -> Vec<Issue> {
     out
 }
 
-/// Rules for the whole project: the disc plus audio placement. `max_frames` is the
-/// configured maximum CD length.
-pub fn project(p: &Project, max_frames: u32) -> Vec<Issue> {
-    let mut out = disc(&p.disc());
-    if p.end > max_frames && p.end <= RED_BOOK_MAX_FRAMES {
+/// Audio in track 1's index 00, which players skip unless the listener rewinds from track 1.
+fn hidden_audio(p: &Project, out: &mut Vec<Issue>) {
+    let Some(t) = p.tracks.first() else {
+        return;
+    };
+    // A missing file is reported on its own; here it just has no audio.
+    let first = first_audio(p, 0, frames_to_samples(t.start))
+        .ok()
+        .flatten()
+        .map(samples_to_frames);
+    match (first, t.hidden_audio) {
+        (Some(f), true) => out.push(issue(
+            Info,
+            "hidden-audio",
+            Some(0),
+            format!(
+                "track 1 has {} of hidden audio before its index 01",
+                Msf::from_frames(t.start - f)
+            ),
+        )),
+        (Some(f), false) => out.push(issue(
+            Warning,
+            "hidden-audio",
+            Some(0),
+            format!(
+                "there is audio from {} before track 1 starts, which players skip; turn on \
+                 \"Hidden audio before track 1\" if it is meant to be there",
+                Msf::from_frames(f)
+            ),
+        )),
+        (None, true) => out.push(issue(
+            Warning,
+            "hidden-audio",
+            Some(0),
+            "\"Hidden audio before track 1\" is on, but there is no audio before index 01".into(),
+        )),
+        (None, false) => {}
+    }
+    if let Some(f) = first.filter(|f| *f < FIRST_PREGAP) {
         out.push(issue(
             Warning,
-            "max-length",
-            None,
+            "early-audio",
+            Some(0),
             format!(
-                "the disc is {}, longer than the configured maximum of {}",
-                Msf::from_frames(p.end),
-                Msf::from_frames(max_frames)
+                "audio starts at {}, inside the first two seconds of the disc, which most \
+                 players and drives cannot read",
+                Msf::from_frames(f)
             ),
         ));
+    }
+}
+
+/// Rules for the whole project: each CD's layout plus audio placement. `max_frames` is the
+/// configured maximum length of one CD.
+pub fn project(p: &Project, max_frames: u32) -> Vec<Issue> {
+    let spans = p.disc_spans();
+    let mut out = Vec::new();
+    for (k, span) in spans.iter().enumerate() {
+        let d = p.disc_project(k);
+        let mut issues = disc(&d.disc());
+        if d.end > max_frames && d.end <= RED_BOOK_MAX_FRAMES {
+            issues.push(issue(
+                Warning,
+                "max-length",
+                None,
+                format!(
+                    "the disc is {}, longer than the configured maximum of {}",
+                    Msf::from_frames(d.end),
+                    Msf::from_frames(max_frames)
+                ),
+            ));
+        }
+        hidden_audio(&d, &mut issues);
+        for mut i in issues {
+            i.track = i.track.map(|t| t + span.tracks.start);
+            i.disc = Some(k);
+            if spans.len() > 1 {
+                i.message = format!("CD {}: {}", k + 1, i.message);
+            }
+            out.push(i);
+        }
     }
     let end_samples = crate::msf::frames_to_samples(p.end);
     if p.audible_clips().any(|c| c.end() > end_samples) {

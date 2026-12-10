@@ -25,6 +25,8 @@ pub struct PqSheetOptions {
     pub custom_text: String,
     /// Shown as "Created with", such as "Wyvern DDP 0.1.0".
     pub created_by: String,
+    /// (CD number, number of CDs) for one CD of a multi-CD project.
+    pub disc_number: Option<(usize, usize)>,
 }
 
 impl Default for PqSheetOptions {
@@ -34,6 +36,7 @@ impl Default for PqSheetOptions {
             logo_height_mm: 25.0,
             custom_text: String::new(),
             created_by: format!("Wyvern DDP {}", env!("CARGO_PKG_VERSION")),
+            disc_number: None,
         }
     }
 }
@@ -307,7 +310,8 @@ fn flags(copy: bool, pre: bool) -> &'static str {
     }
 }
 
-/// Writes the PQ sheet PDF to `path`.
+/// Writes the PQ sheet PDF of a single CD to `path`. For a multi-CD project, pass one
+/// [`Project::disc_project`] and set [`PqSheetOptions::disc_number`].
 pub fn write_pq_sheet(project: &Project, path: &Path, opts: &PqSheetOptions) -> Result<()> {
     let logo = opts.logo.as_deref().map(load_logo).transpose()?;
     let disc = project.disc();
@@ -353,12 +357,16 @@ pub fn write_pq_sheet(project: &Project, path: &Path, opts: &PqSheetOptions) -> 
     let value_x = MARGIN + 75.0;
     let now = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
     let a = &project.album.text;
+    let disc_number = opts.disc_number.map(|(n, of)| format!("{n} of {of}"));
     let mut fields = vec![
         ("Title:", a.title.as_str()),
         ("Performer:", a.performer.as_str()),
         ("UPC/EAN:", disc.upc.as_deref().unwrap_or("")),
         ("Date:", now.as_str()),
     ];
+    if let Some(n) = &disc_number {
+        fields.insert(2, ("CD:", n.as_str()));
+    }
     if !opts.created_by.is_empty() {
         fields.push(("Created with:", opts.created_by.as_str()));
     }
@@ -436,6 +444,9 @@ pub fn write_pq_sheet(project: &Project, path: &Path, opts: &PqSheetOptions) -> 
                         Msf::from_frames(d).to_string().into(),
                     );
                 }
+                if r.index == 0 && t.hidden_audio && track == 0 {
+                    l.text(COLS[5], TABLE_SIZE, false, win_ansi("Hidden"));
+                }
                 if r.index == 1 {
                     if let Some(isrc) = &dt.isrc {
                         l.text(COLS[4], TABLE_SIZE, false, win_ansi(isrc));
@@ -476,6 +487,15 @@ pub fn write_pq_sheet(project: &Project, path: &Path, opts: &PqSheetOptions) -> 
         Msf::from_frames(disc.lead_out)
     );
     l.text(MARGIN, size, true, win_ansi(&summary));
+    if project.tracks.first().is_some_and(|t| t.hidden_audio) {
+        l.y -= 14.0;
+        l.text(
+            MARGIN,
+            size,
+            false,
+            win_ansi("Track 1 has hidden audio in its pregap (index 00), before index 01."),
+        );
+    }
 
     let pdf = render(&l.pages, logo.as_ref(), project);
     fs::write(path, pdf).at(path)

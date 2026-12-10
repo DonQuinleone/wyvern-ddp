@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::audio::analysis::first_audio;
 use crate::audio::{self, convert};
 use crate::cdtext::TextFields;
 use crate::msf::{FIRST_PREGAP, SAMPLE_RATE, frames_to_samples};
@@ -292,7 +293,16 @@ pub fn project_from_ddp(dir: &Path) -> Result<Project> {
             isrc: t.isrc.clone().unwrap_or_default(),
             copy_permitted: t.copy_permitted,
             pre_emphasis: t.pre_emphasis,
+            ..Default::default()
         });
+    }
+    // Audio after the unreadable first two seconds but before track 1 is a hidden track.
+    if let Some(t) = p.tracks.first()
+        && t.start > FIRST_PREGAP
+    {
+        let from = frames_to_samples(FIRST_PREGAP);
+        let hidden = first_audio(&p, from, frames_to_samples(t.start))?.is_some();
+        p.tracks[0].hidden_audio = hidden;
     }
     p.end = disc.lead_out;
     p.album.upc = disc.upc.unwrap_or_default();
@@ -301,6 +311,7 @@ pub fn project_from_ddp(dir: &Path) -> Result<Project> {
         p.album.text = c.album;
         p.album.genre = c.genre;
         p.album.language = c.language;
+        p.album.charset = c.charset;
     }
     Ok(p)
 }

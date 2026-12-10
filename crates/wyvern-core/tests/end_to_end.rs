@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use wyvern_core::cdtext::{Charset, LANGUAGE_JAPANESE};
 use wyvern_core::ddp::{self, Level};
 use wyvern_core::export::write_ddp;
 use wyvern_core::import::{ImportOptions, import_audio, project_from_ddp};
@@ -209,4 +210,212 @@ fn project_file_round_trip() {
         "paths beside the project are stored relative"
     );
     assert_eq!(Project::load(&path).unwrap(), p);
+}
+
+/// A folder under `WYVERN_DDP_OUT` when set, for checking with other tools, or else in `tmp`.
+fn ddp_dir(tmp: &Path, name: &str) -> PathBuf {
+    std::env::var_os("WYVERN_DDP_OUT")
+        .map(|d| PathBuf::from(d).join(name))
+        .unwrap_or_else(|| tmp.join(name))
+}
+
+fn overwrite() -> ddp::WriteOptions {
+    ddp::WriteOptions {
+        overwrite: true,
+        ..Default::default()
+    }
+}
+
+fn image_samples(image: &[u8], at: u64, n: usize) -> Vec<i32> {
+    image[at as usize * 4..at as usize * 4 + n * 2]
+        .chunks(2)
+        .map(|b| i16::from_le_bytes([b[0], b[1]]) as i32)
+        .collect()
+}
+
+#[test]
+fn two_cd_project_writes_one_image_per_cd() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut p, _, samples) = album(tmp.path());
+    p.album.text.title = "Example Set".into();
+    p.album.upc = "4006381333931".into();
+    let (start, pregap, clip) = (p.tracks[2].start, p.tracks[2].pregap, p.clips[2].position);
+    p.start_disc_at(2);
+    // The import left 1.76 s before track 3; a CD's first track needs two seconds, so the
+    // track and its audio move later while CD 1 keeps its end.
+    let by = FIRST_PREGAP - (start - pregap.unwrap());
+    assert_eq!(p.tracks[2].start, start + by);
+    assert_eq!(p.tracks[2].pregap, pregap);
+    assert_eq!(p.clips[2].position, clip + by as u64 * SAMPLES_PER_FRAME);
+    let second = p.tracks[2].new_disc.as_mut().unwrap();
+    assert_eq!(second.text.title, "Example Set");
+    second.text.title = "Example Set, Disc Two".into();
+    second.upc = "5012345678900".into();
+    assert_eq!(p.disc_count(), 2);
+    assert_eq!(p.disc_album(1).upc, "5012345678900");
+
+    let spans = p.disc_spans();
+    let boundary = p.tracks[2].pregap.unwrap();
+    assert_eq!((spans[0].tracks.clone(), spans[0].end), (0..2, boundary));
+    assert_eq!((spans[1].tracks.clone(), spans[1].start), (2..3, boundary));
+
+    let issues = validate::project(&p, 79 * 4500 + 48 * 75);
+    assert!(
+        issues
+            .iter()
+            .all(|i| i.severity != validate::Severity::Error),
+        "{issues:#?}"
+    );
+    // A whole multi-CD project is not one image.
+    assert!(write_ddp(&p, &tmp.path().join("all"), &overwrite(), &mut |_| true).is_err());
+
+    for (k, span) in spans.iter().enumerate() {
+        let d = p.disc_project(k);
+        let out = ddp_dir(tmp.path(), &format!("Example CD{}", k + 1));
+        write_ddp(&d, &out, &overwrite(), &mut |_| true).unwrap();
+        let (report, img) = ddp::verify(&out, &mut |_| {});
+        assert_eq!(report.worst(), Level::Ok, "{:#?}", report.findings);
+        let disc = img.unwrap().disc().unwrap();
+        assert_eq!(disc, d.disc());
+        let image = fs::read(out.join(ddp::IMAGE_FILE)).unwrap();
+        assert_eq!(image.len() as u64, d.end as u64 * 2352);
+        // Each CD starts at 00:00:00 with its own track 1 and keeps its audio bit-exact.
+        let origin = span.start as u64 * SAMPLES_PER_FRAME;
+        for c in span.tracks.clone() {
+            let clip = &p.clips[c];
+            let got = image_samples(&image, clip.position - origin, samples[c].len());
+            assert_eq!(got, samples[c], "CD {} clip {c}", k + 1);
+        }
+        let again = project_from_ddp(&out).unwrap();
+        assert_eq!(again.album.text.title, d.album.text.title);
+        assert_eq!(again.album.upc, d.album.upc);
+    }
+    let cd2 = p.disc_project(1).disc();
+    assert_eq!(cd2.tracks[0].start, p.tracks[2].start - boundary);
+    assert!(cd2.tracks[0].start >= FIRST_PREGAP);
+
+    // Track numbers and issue rows follow each CD.
+    p.tracks[2].isrc = "bad".into();
+    let isrc = validate::project(&p, 359_100)
+        .into_iter()
+        .find(|i| i.code == "isrc")
+        .unwrap();
+    assert_eq!((isrc.track, isrc.disc), (Some(2), Some(1)));
+    assert!(
+        isrc.message.starts_with("CD 2: track 1"),
+        "{}",
+        isrc.message
+    );
+}
+
+#[test]
+fn hidden_audio_before_track_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut p, _, samples) = album(tmp.path());
+    p.album.text.title = "Example Album".into();
+    // The first file becomes hidden audio in track 1's index 00.
+    p.tracks.remove(0);
+    p.tracks[0].pregap = Some(0);
+    let codes = |p: &Project| {
+        validate::project(p, 359_100)
+            .into_iter()
+            .map(|i| (i.code, i.severity))
+            .collect::<Vec<_>>()
+    };
+    assert!(codes(&p).contains(&("hidden-audio", validate::Severity::Warning)));
+    p.tracks[0].hidden_audio = true;
+    let now = codes(&p);
+    assert!(
+        now.contains(&("hidden-audio", validate::Severity::Info)),
+        "{now:?}"
+    );
+    assert!(
+        now.iter()
+            .all(|c| !c.0.contains("audio") || c.1 == validate::Severity::Info),
+        "{now:?}"
+    );
+
+    let out = ddp_dir(tmp.path(), "Hidden track");
+    write_ddp(&p, &out, &overwrite(), &mut |_| true).unwrap();
+    let (report, img) = ddp::verify(&out, &mut |_| {});
+    assert_eq!(report.worst(), Level::Ok, "{:#?}", report.findings);
+    let img = img.unwrap();
+    let pq: Vec<(Option<u8>, u8, u32)> =
+        img.pq.iter().map(|e| (e.track, e.index, e.frame)).collect();
+    assert_eq!(pq[1], (Some(1), 0, 0), "track 1 index 00 at 00:00:00");
+    assert_eq!(pq[2], (Some(1), 1, p.tracks[0].start));
+    let image = fs::read(out.join(ddp::IMAGE_FILE)).unwrap();
+    let hidden = &p.clips[0];
+    assert!(hidden.end() <= p.tracks[0].start as u64 * SAMPLES_PER_FRAME);
+    assert_eq!(
+        image_samples(&image, hidden.position, samples[0].len()),
+        samples[0]
+    );
+
+    let again = project_from_ddp(&out).unwrap();
+    assert!(again.tracks[0].hidden_audio);
+    assert_eq!(again.disc(), p.disc());
+
+    // A first pregap under two seconds is still an error.
+    p.tracks[0].start = 100;
+    assert!(codes(&p).contains(&("first-pregap", validate::Severity::Error)));
+}
+
+#[test]
+fn ms_jis_cd_text_in_a_ddp() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut p, _, _) = album(tmp.path());
+    p.album.charset = Charset::MsJis;
+    p.album.language = LANGUAGE_JAPANESE;
+    p.album.text.title = "東京の夜明け".into();
+    p.album.text.performer = "山田花子".into();
+    for (t, title) in p
+        .tracks
+        .iter_mut()
+        .zip(["さくら", "夏祭り、ふたたび", "雪の朝"])
+    {
+        t.text.title = title.into();
+    }
+    assert!(
+        validate::project(&p, 359_100)
+            .iter()
+            .all(|i| i.severity != validate::Severity::Error)
+    );
+    let out = ddp_dir(tmp.path(), "MS-JIS");
+    write_ddp(&p, &out, &overwrite(), &mut |_| true).unwrap();
+    let (report, img) = ddp::verify(&out, &mut |_| {});
+    assert_eq!(report.worst(), Level::Ok, "{:#?}", report.findings);
+    let text = img.unwrap().cdtext.unwrap();
+    assert_eq!(text.charset, 0x80);
+    assert_eq!(Some(text.text), p.disc().cdtext);
+    let again = project_from_ddp(&out).unwrap();
+    assert_eq!(again.album.charset, Charset::MsJis);
+    assert_eq!(again.tracks[1].text.title, "夏祭り、ふたたび");
+
+    // Text the character set cannot hold is reported on its field.
+    p.tracks[1].text.composer = "Ünal".into();
+    let issue = validate::project(&p, 359_100)
+        .into_iter()
+        .find(|i| i.code == "cdtext-charset")
+        .unwrap();
+    assert_eq!((issue.track, issue.field), (Some(1), Some("composer")));
+}
+
+#[test]
+fn old_project_files_still_load() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (p, _, _) = album(tmp.path());
+    let mut json = serde_json::to_value(&p).unwrap();
+    json["album"].as_object_mut().unwrap().remove("charset");
+    for t in json["tracks"].as_array_mut().unwrap() {
+        let t = t.as_object_mut().unwrap();
+        t.remove("new_disc");
+        t.remove("hidden_audio");
+    }
+    let path = tmp.path().join("old.wyvern");
+    fs::write(&path, json.to_string()).unwrap();
+    let loaded = Project::load(&path).unwrap();
+    assert_eq!(loaded.disc_count(), 1);
+    assert_eq!(loaded.disc_project(0), loaded);
+    assert_eq!(loaded.tracks, p.tracks);
 }
