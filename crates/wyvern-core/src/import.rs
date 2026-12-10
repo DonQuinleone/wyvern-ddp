@@ -130,6 +130,33 @@ pub fn load_source(
     Ok(id)
 }
 
+/// Converts again any source whose 44.1 kHz copy is missing, as after opening a project that
+/// was moved to another machine.
+pub fn ensure_converted(
+    project: &mut Project,
+    cache_dir: &Path,
+    progress: &mut dyn FnMut(f32) -> bool,
+) -> Result<()> {
+    let total = project.sources.len().max(1) as f32;
+    for (i, s) in project.sources.iter_mut().enumerate() {
+        if s.converted.is_some() || s.raw_offset.is_some() {
+            continue;
+        }
+        let (info, layout) = audio::probe(&s.path)?;
+        if !audio::needs_conversion(&info, layout.as_ref()) {
+            continue;
+        }
+        let dest = convert::cache_path(cache_dir, &s.path)?;
+        if !dest.exists() {
+            convert::convert(&s.path, layout.as_ref(), s.channel_map, &dest, &mut |f| {
+                progress((i as f32 + f) / total)
+            })?;
+        }
+        s.converted = Some(dest);
+    }
+    Ok(())
+}
+
 /// Appends audio files to the end of a project, one track per file, with HOFA-style marker
 /// spacing. Returns the new clip ids.
 pub fn import_audio(

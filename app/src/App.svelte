@@ -1,0 +1,527 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import { listen } from "@tauri-apps/api/event";
+  import { getCurrentWebview } from "@tauri-apps/api/webview";
+  import { getCurrentWindow } from "@tauri-apps/api/window";
+  import { ask, open, save } from "@tauri-apps/plugin-dialog";
+  import { api } from "./lib/api";
+  import { app } from "./lib/store.svelte";
+  import { SPF } from "./lib/time";
+  import TopBar from "./components/TopBar.svelte";
+  import DiscStrip from "./components/DiscStrip.svelte";
+  import Timeline from "./components/Timeline.svelte";
+  import TrackTable from "./components/TrackTable.svelte";
+  import Meters from "./components/Meters.svelte";
+  import Inspector from "./components/Inspector.svelte";
+  import StatusBar from "./components/StatusBar.svelte";
+  import Settings from "./components/Settings.svelte";
+  import Shortcuts from "./components/Shortcuts.svelte";
+  import WriteDdp from "./components/WriteDdp.svelte";
+  import VerifyReport from "./components/VerifyReport.svelte";
+  import Analysis from "./components/Analysis.svelte";
+  import Exports from "./components/Exports.svelte";
+  import Icon from "./components/Icon.svelte";
+  import type { Verification } from "./lib/types";
+
+  const AUDIO = ["wav", "wave", "aif", "aiff", "aifc", "flac", "mp3", "ogg", "oga"];
+  let timeline: Timeline;
+  let dropping = $state(false);
+  let split = $state(Number(localStorage.getItem("split") ?? 0.48));
+  let report = $state<{ title: string; result: Verification; dir: string } | null>(null);
+  const doc = $derived(app.doc);
+
+  $effect(() => {
+    document.documentElement.dataset.theme = app.theme;
+  });
+
+  $effect(() => {
+    const d = app.doc;
+    const title = d ? `${d.name}${d.dirty ? " (edited)" : ""} - Wyvern DDP` : "Wyvern DDP";
+    getCurrentWindow().setTitle(title).catch(() => {});
+  });
+
+  async function addAudio(paths?: string[]) {
+    const d = app.doc;
+    if (!d) return;
+    if (!paths) {
+      const picked = await open({ multiple: true, filters: [{ name: "Audio", extensions: AUDIO }] });
+      if (!picked) return;
+      paths = picked as string[];
+    }
+    paths = paths.filter((p) => AUDIO.includes(p.split(".").pop()!.toLowerCase()));
+    if (!paths.length) return;
+    try {
+      const p = await api.importAudio(d.snapshot, paths, $state.snapshot(app.settings.import));
+      d.replace("Add audio", p);
+      timeline?.zoomFit();
+      app.notify("ok", `Added ${paths.length} ${paths.length === 1 ? "file" : "files"}.`);
+    } catch (e) {
+      app.notify("error", String(e));
+    }
+  }
+
+  async function openProject(path?: string) {
+    if (!path) {
+      const picked = await open({ filters: [{ name: "Wyvern project", extensions: ["wyvern"] }] });
+      if (!picked) return;
+      path = picked as string;
+    }
+    const existing = app.docs.findIndex((d) => d.path === path);
+    if (existing >= 0) return app.activate(existing);
+    try {
+      const p = await api.openProject(path);
+      const blank = app.doc && !app.doc.path && !app.doc.dirty && app.doc.project.clips.length === 0;
+      if (blank) app.docs.splice(app.active, 1);
+      app.newDoc(p, path);
+      remember(path);
+      setTimeout(() => timeline?.zoomFit());
+    } catch (e) {
+      app.notify("error", `Could not open the project: ${e}`);
+    }
+  }
+
+  function remember(path: string) {
+    app.settings.recent = [path, ...app.settings.recent.filter((r) => r !== path)].slice(0, 10);
+    app.saveSettings();
+  }
+
+  async function saveProject(as = false): Promise<boolean> {
+    const d = app.doc;
+    if (!d) return false;
+    let path = d.path;
+    if (!path || as) {
+      const picked = await save({
+        defaultPath: `${d.project.album.text.title || "Untitled"}.wyvern`,
+        filters: [{ name: "Wyvern project", extensions: ["wyvern"] }],
+      });
+      if (!picked) return false;
+      path = picked.endsWith(".wyvern") ? picked : `${picked}.wyvern`;
+    }
+    try {
+      await api.saveProject(path, d.snapshot);
+      d.path = path;
+      d.dirty = false;
+      remember(path);
+      app.notify("ok", `Saved ${d.name}.`);
+      return true;
+    } catch (e) {
+      app.notify("error", `Could not save: ${e}`);
+      return false;
+    }
+  }
+
+  async function closeDoc(i: number) {
+    const d = app.docs[i];
+    if (d?.dirty) {
+      const keep = await ask(`Save changes to ${d.name} before closing?`, { title: "Unsaved changes", kind: "warning", okLabel: "Save", cancelLabel: "Discard" });
+      if (keep) {
+        app.activate(i);
+        if (!(await saveProject())) return;
+      }
+    }
+    app.closeDoc(i);
+  }
+
+  async function openDdp() {
+    const dir = await open({ directory: true, title: "Choose a DDP folder" });
+    if (!dir) return;
+    try {
+      const p = await api.importDdp(dir as string);
+      app.newDoc(p);
+      app.doc!.dirty = true;
+      setTimeout(() => timeline?.zoomFit());
+      app.notify("ok", "Opened the DDP image as a new project.");
+    } catch (e) {
+      app.notify("error", `Could not open the DDP image: ${e}`);
+    }
+  }
+
+  async function verifyDdp() {
+    const dir = await open({ directory: true, title: "Choose a DDP folder to verify" });
+    if (!dir) return;
+    try {
+      const result = await api.verifyDdp(dir as string);
+      report = { title: "DDP image check", result, dir: dir as string };
+    } catch (e) {
+      app.notify("error", String(e));
+    }
+  }
+
+  function markers() {
+    return doc ? doc.markers().map((f) => f * SPF) : [];
+  }
+
+  function prevMarker() {
+    if (!doc) return;
+    const m = markers().filter((s) => s < doc.playhead - SPF * 4);
+    app.seek(m.at(-1) ?? 0);
+  }
+
+  function nextMarker() {
+    if (!doc) return;
+    const m = markers().find((s) => s > doc.playhead);
+    if (m != null) app.seek(m);
+  }
+
+  function selectAll() {
+    if (!doc) return;
+    doc.selection = { kind: "clips", ids: doc.project.clips.map((c) => c.id) };
+  }
+
+  function deleteSelection() {
+    if (!doc) return;
+    if (doc.selection.kind === "clips") timeline.deleteClips(doc.selection.ids);
+    else if (doc.selection.kind === "track") timeline.deleteTrack(doc.selection.index);
+  }
+
+  const commands: Record<string, () => void> = {
+    settings: () => (app.dialog = "settings"),
+    new: () => app.newDoc(),
+    open: () => openProject(),
+    close: () => closeDoc(app.active),
+    save: () => saveProject(),
+    "save-as": () => saveProject(true),
+    backup: () => (app.dialog = "backup"),
+    "import-audio": () => addAudio(),
+    "import-ddp": () => openDdp(),
+    "import-cue": () => (app.dialog = "import-cue"),
+    markers: () => (app.dialog = "markers"),
+    "write-ddp": () => (app.dialog = "ddp"),
+    "verify-ddp": () => verifyDdp(),
+    "export-tracks": () => (app.dialog = "export-tracks"),
+    "export-disc": () => (app.dialog = "export-disc"),
+    "export-cue": () => (app.dialog = "export-cue"),
+    "export-pq": () => (app.dialog = "export-pq"),
+    "export-csv": () => (app.dialog = "export-csv"),
+    undo: () => doc?.undo(),
+    redo: () => doc?.redo(),
+    "select-all": selectAll,
+    slice: () => doc && timeline.splitAt([doc.playhead]),
+    "slice-track": () => {
+      if (!doc) return;
+      timeline.splitAt([doc.playhead]);
+      timeline.addTrackAt(Math.round(doc.playhead / SPF));
+    },
+    "slice-markers": () => doc && timeline.splitAt(doc.project.tracks.slice(1).map((t) => (t.pregap ?? t.start) * SPF)),
+    normalize: () => (app.dialog = "normalize"),
+    "find-peaks": () => (app.dialog = "peaks"),
+    pauses: () => (app.dialog = "pauses"),
+    play: () => app.toggle(),
+    "prev-marker": prevMarker,
+    "next-marker": nextMarker,
+    cycle: () => doc && (doc.cycle = !doc.cycle),
+    transition: () => doc?.selection.kind === "track" && app.previewTransition(doc.selection.index),
+    "zoom-in": () => timeline.zoom(0.6),
+    "zoom-out": () => timeline.zoom(1 / 0.6),
+    "zoom-fit": () => timeline.zoomFit(),
+    theme: () => {
+      app.settings.theme = app.theme === "dark" ? "light" : "dark";
+      app.saveSettings();
+    },
+    shortcuts: () => (app.dialog = "shortcuts"),
+  };
+
+  function typing(e: KeyboardEvent) {
+    const t = e.target as HTMLElement;
+    return t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName);
+  }
+
+  // Single-key shortcuts never fire while a field has focus, so typing a title is always safe.
+  function onKey(e: KeyboardEvent) {
+    if (typing(e) || app.dialog || e.metaKey || e.ctrlKey) return;
+    if (!doc) return;
+    const k = e.key;
+    const map: Record<string, () => void> = {
+      " ": () => app.toggle(),
+      Enter: () => app.play(doc.selection.kind === "track" ? doc.project.tracks[doc.selection.index].start * SPF : 0),
+      ArrowLeft: prevMarker,
+      ArrowRight: nextMarker,
+      Home: () => app.seek(0),
+      End: () => app.seek(doc.project.end * SPF),
+      m: () => timeline.addTrackAt(Math.round(doc.playhead / SPF)),
+      i: () => timeline.addIndexAt(Math.round(doc.playhead / SPF)),
+      c: () => (doc.cycle = !doc.cycle),
+      t: commands.transition,
+      s: commands.slice,
+      "+": commands["zoom-in"],
+      "=": commands["zoom-in"],
+      "-": commands["zoom-out"],
+      Delete: deleteSelection,
+      Backspace: deleteSelection,
+      Escape: () => (doc.selection = { kind: "none" }),
+      "?": () => (app.dialog = "shortcuts"),
+    };
+    const f = map[k.length === 1 ? k.toLowerCase() : k] ?? map[k];
+    if (f) {
+      e.preventDefault();
+      f();
+    }
+  }
+
+  function startResize(e: PointerEvent) {
+    const host = (e.currentTarget as HTMLElement).parentElement!;
+    const r = host.getBoundingClientRect();
+    const move = (ev: PointerEvent) => {
+      split = Math.min(0.8, Math.max(0.2, (ev.clientY - r.top) / r.height));
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      localStorage.setItem("split", String(split));
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  }
+
+  onMount(() => {
+    app.init();
+    const offs: (() => void)[] = [];
+    listen<string>("menu", (e) => commands[e.payload]?.()).then((f) => offs.push(f));
+    getCurrentWebview()
+      .onDragDropEvent((e) => {
+        const t = e.payload.type;
+        if (t === "enter" || t === "over") dropping = true;
+        else if (t === "leave") dropping = false;
+        else if (t === "drop") {
+          dropping = false;
+          const paths = e.payload.paths;
+          const project = paths.find((p) => p.endsWith(".wyvern"));
+          if (project) openProject(project);
+          else addAudio(paths);
+        }
+      })
+      .then((f) => offs.push(f));
+    const close = (e: Event) => closeDoc((e as CustomEvent<number>).detail);
+    window.addEventListener("close-doc", close);
+    getCurrentWindow()
+      .onCloseRequested(async (e) => {
+        const dirty = app.docs.filter((d) => d.dirty);
+        if (!dirty.length) return;
+        const leave = await ask(`${dirty.length === 1 ? `${dirty[0].name} has` : `${dirty.length} projects have`} unsaved changes. Quit anyway?`, {
+          title: "Unsaved changes",
+          kind: "warning",
+          okLabel: "Quit",
+          cancelLabel: "Keep working",
+        });
+        if (!leave) e.preventDefault();
+      })
+      .then((f) => offs.push(f));
+    return () => {
+      offs.forEach((f) => f());
+      window.removeEventListener("close-doc", close);
+    };
+  });
+</script>
+
+<svelte:window onkeydown={onKey} />
+
+<div class="shell">
+  <TopBar onprev={prevMarker} onnext={nextMarker} />
+  <DiscStrip />
+  <div class="main">
+    <div class="work" style:grid-template-rows="{split}fr 6px {1 - split}fr">
+      <div class="pane timeline-pane">
+        <div class="toolbar">
+          <button onclick={() => addAudio()}><Icon name="plus" size={13} /> Add audio files</button>
+          <span class="sep"></span>
+          <button class="ghost icon" class:on={app.settings.snapToEdges} title="Snap to edges and markers" onclick={() => { app.settings.snapToEdges = !app.settings.snapToEdges; app.saveSettings(); }}><Icon name="snap" /></button>
+          <button class="ghost icon" class:on={app.settings.ripple} title="Ripple: moving a clip moves the clips after it" onclick={() => { app.settings.ripple = !app.settings.ripple; app.saveSettings(); }}><Icon name="ripple" /></button>
+          <button class="ghost icon" class:on={app.settings.followPlayhead} title="Follow playback" onclick={() => { app.settings.followPlayhead = !app.settings.followPlayhead; app.saveSettings(); }}><Icon name="follow" /></button>
+          <span class="grow"></span>
+          <button class="ghost icon" title="Zoom out" onclick={commands["zoom-out"]}><Icon name="zoomout" /></button>
+          <button class="ghost icon" title="Zoom in" onclick={commands["zoom-in"]}><Icon name="zoomin" /></button>
+          <button class="ghost icon" title="Zoom to fit" onclick={commands["zoom-fit"]}><Icon name="fit" /></button>
+          <span class="sep"></span>
+          <button class="primary" onclick={() => (app.dialog = "ddp")} disabled={!doc?.project.tracks.length}><Icon name="disc" size={14} /> Write DDP</button>
+        </div>
+        <Timeline bind:this={timeline} />
+      </div>
+      <div class="splitter" role="separator" aria-orientation="horizontal" onpointerdown={startResize}></div>
+      <div class="pane">
+        <TrackTable onaddindex={(f) => timeline.addIndexAt(f)} />
+      </div>
+    </div>
+    <aside>
+      <Meters />
+      <hr />
+      <Inspector />
+    </aside>
+  </div>
+  <StatusBar />
+</div>
+
+{#if dropping}
+  <div class="drop"><p>Drop to add audio, or a .wyvern file to open it</p></div>
+{/if}
+
+{#if app.progress}
+  <div class="progress" role="status">
+    <span>{app.progress.label}</span>
+    <div class="pbar"><div style:width="{app.progress.fraction * 100}%"></div></div>
+    <button class="ghost" onclick={() => api.cancel()}>Cancel</button>
+  </div>
+{/if}
+
+<div class="notices" aria-live="polite">
+  {#each app.notices as n (n.id)}
+    <div class="notice {n.kind}">{n.text}</div>
+  {/each}
+</div>
+
+{#if app.dialog === "settings"}
+  <Settings />
+{:else if app.dialog === "shortcuts"}
+  <Shortcuts />
+{:else if app.dialog === "ddp"}
+  <WriteDdp onreport={(r) => (report = r)} />
+{:else if app.dialog === "normalize" || app.dialog === "peaks" || app.dialog === "pauses" || app.dialog === "clip"}
+  <Analysis mode={app.dialog} onaddtrack={(f) => timeline.addTrackAt(f)} />
+{:else if app.dialog && (app.dialog.startsWith("export") || ["backup", "import-cue", "markers"].includes(app.dialog))}
+  <Exports mode={app.dialog!} onopened={() => setTimeout(() => timeline?.zoomFit())} />
+{/if}
+
+{#if report}
+  <VerifyReport {...report} onclose={() => (report = null)} />
+{/if}
+
+<style>
+  .shell {
+    display: grid;
+    grid-template-rows: auto auto 1fr auto;
+    height: 100%;
+  }
+  .main {
+    display: grid;
+    grid-template-columns: 1fr 320px;
+    min-height: 0;
+  }
+  .work {
+    display: grid;
+    min-height: 0;
+    min-width: 0;
+  }
+  .pane {
+    min-height: 0;
+    overflow: hidden;
+    background: var(--bg);
+  }
+  .timeline-pane {
+    display: grid;
+    grid-template-rows: auto 1fr;
+  }
+  .toolbar {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--line);
+    background: var(--panel);
+  }
+  .toolbar button:not(.icon) {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .sep {
+    width: 1px;
+    height: 18px;
+    background: var(--line);
+    margin: 0 6px;
+  }
+  .grow {
+    flex: 1;
+  }
+  .splitter {
+    cursor: row-resize;
+    background: var(--panel);
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+  }
+  aside {
+    overflow: auto;
+    background: var(--panel);
+    border-left: 1px solid var(--line);
+  }
+  aside hr {
+    border: 0;
+    border-top: 1px solid var(--line);
+    margin: 0;
+  }
+  .drop {
+    position: fixed;
+    inset: 8px;
+    z-index: 60;
+    display: grid;
+    place-items: center;
+    border: 2px dashed var(--accent);
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
+    pointer-events: none;
+  }
+  .drop p {
+    font-size: 16px;
+    font-weight: 500;
+    background: var(--panel);
+    padding: 10px 18px;
+    border-radius: 8px;
+  }
+  .progress {
+    position: fixed;
+    left: 50%;
+    bottom: 40px;
+    transform: translateX(-50%);
+    z-index: 70;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 14px;
+    min-width: 380px;
+    background: var(--raised);
+    border: 1px solid var(--line-strong);
+    border-radius: 10px;
+    box-shadow: var(--shadow);
+  }
+  .pbar {
+    flex: 1;
+    height: 6px;
+    border-radius: 3px;
+    background: var(--sunken);
+    overflow: hidden;
+  }
+  .pbar div {
+    height: 100%;
+    background: var(--accent);
+    transition: width 0.1s linear;
+  }
+  .notices {
+    position: fixed;
+    right: 16px;
+    bottom: 40px;
+    z-index: 80;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-width: 420px;
+  }
+  .notice {
+    padding: 10px 14px;
+    border-radius: 8px;
+    background: var(--raised);
+    border: 1px solid var(--line-strong);
+    border-left: 3px solid var(--accent);
+    box-shadow: var(--shadow);
+    animation: slide 0.18s var(--ease);
+  }
+  .notice.error {
+    border-left-color: var(--error);
+  }
+  .notice.ok {
+    border-left-color: var(--ok);
+  }
+  @keyframes slide {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+  }
+</style>

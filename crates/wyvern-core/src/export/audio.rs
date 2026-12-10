@@ -1,0 +1,1137 @@
+//! Track and whole-disc audio files: WAV (RIFF, or RF64 past 4 GB) with RIFF INFO, BWF and
+//! ID3, AIFF with ID3, and FLAC with Vorbis comments and a cover picture.
+
+use std::collections::HashSet;
+use std::fs::{self, File};
+use std::io::{BufWriter, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+use flacenc::bitsink::ByteSink;
+use flacenc::component::{BitRepr, StreamInfo};
+use flacenc::error::{Verified, Verify};
+use flacenc::source::{Context, Fill, FrameBuf};
+use rubato::{
+    Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
+};
+use serde::{Deserialize, Serialize};
+
+use super::image::{self, Image};
+use crate::audio::mix::{Mixer, Quantizer};
+use crate::audio::pcm::f64_to_extended;
+use crate::cdtext::GENRES;
+use crate::error::IoContext;
+use crate::msf::{SAMPLE_RATE, SAMPLES_PER_FRAME, frames_to_samples};
+use crate::project::Project;
+use crate::{Error, Result};
+
+pub const SAMPLE_RATES: [u32; 6] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000];
+const SOFTWARE: &str = "Wyvern DDP";
+const BLOCK: usize = 16_384;
+const FLAC_BLOCK: usize = 4_096;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AudioFormat {
+    #[default]
+    Wav,
+    Aiff,
+    Flac,
+}
+
+impl AudioFormat {
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Wav => "wav",
+            Self::Aiff => "aif",
+            Self::Flac => "flac",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioExportOptions {
+    pub format: AudioFormat,
+    /// One of [`SAMPLE_RATES`].
+    pub sample_rate: u32,
+    /// 16, 24, or 32 for 32-bit float (WAV and AIFF only).
+    pub bit_depth: u16,
+    pub dither: bool,
+    pub include_own_pregap: bool,
+    pub include_next_pregap: bool,
+    pub write_riff_info: bool,
+    /// BWF `bext` chunk, plus an `aXML` chunk with the ISRC.
+    pub write_bwf: bool,
+    /// ID3v2.4 in an `id3 ` (WAV) or `ID3 ` (AIFF) chunk.
+    pub write_id3: bool,
+    pub write_vorbis_comments: bool,
+    pub include_cover: bool,
+    /// Tokens: `{track}`, `{track:02}`, `{title}`, `{performer}`, `{album}`,
+    /// `{album_performer}`, `{isrc}`, `{upc}`, `{rate}`, `{bits}`.
+    pub filename_template: String,
+    pub subfolder_from_album: bool,
+}
+
+impl Default for AudioExportOptions {
+    fn default() -> Self {
+        Self {
+            format: AudioFormat::Wav,
+            sample_rate: SAMPLE_RATE,
+            bit_depth: 16,
+            dither: true,
+            include_own_pregap: false,
+            include_next_pregap: true,
+            write_riff_info: true,
+            write_bwf: true,
+            write_id3: true,
+            write_vorbis_comments: true,
+            include_cover: true,
+            filename_template: "{track:02} {title}".into(),
+            subfolder_from_album: false,
+        }
+    }
+}
+
+impl AudioExportOptions {
+    fn check(&self, path: &Path) -> Result<()> {
+        if !SAMPLE_RATES.contains(&self.sample_rate) {
+            return Err(bad(
+                path,
+                format!("{} Hz is not a supported sample rate", self.sample_rate),
+            ));
+        }
+        match (self.format, self.bit_depth) {
+            (_, 16 | 24) | (AudioFormat::Wav | AudioFormat::Aiff, 32) => Ok(()),
+            (AudioFormat::Flac, 32) => Err(bad(path, "FLAC cannot hold 32-bit float audio")),
+            (_, b) => Err(bad(path, format!("{b}-bit audio is not supported"))),
+        }
+    }
+}
+
+fn bad(path: &Path, reason: impl ToString) -> Error {
+    Error::Audio {
+        path: path.to_path_buf(),
+        reason: reason.to_string(),
+    }
+}
+
+/// Text written into a file's tags.
+#[derive(Debug, Default)]
+struct Tags {
+    title: String,
+    performer: String,
+    album: String,
+    album_performer: String,
+    songwriter: String,
+    composer: String,
+    arranger: String,
+    message: String,
+    genre: String,
+    isrc: String,
+    upc: String,
+    /// Track number and total.
+    track: Option<(u32, u32)>,
+    cover: Option<(Vec<u8>, Image)>,
+}
+
+pub(crate) fn album_genre(project: &Project) -> String {
+    project.album.genre.as_ref().map_or(String::new(), |g| {
+        if !g.text.is_empty() {
+            g.text.clone()
+        } else if g.code >= 2 {
+            GENRES.get(g.code as usize).copied().unwrap_or("").into()
+        } else {
+            String::new()
+        }
+    })
+}
+
+fn load_cover(project: &Project, opts: &AudioExportOptions) -> Result<Option<(Vec<u8>, Image)>> {
+    let Some(path) = project.album.cover.as_ref().filter(|_| opts.include_cover) else {
+        return Ok(None);
+    };
+    let data = fs::read(path).at(path)?;
+    let img = image::inspect(&data)
+        .ok_or_else(|| Error::Project(format!("cover {} must be a JPEG or PNG", path.display())))?;
+    Ok(Some((data, img)))
+}
+
+fn disc_tags(project: &Project, opts: &AudioExportOptions) -> Result<Tags> {
+    let a = &project.album.text;
+    Ok(Tags {
+        title: a.title.clone(),
+        performer: a.performer.clone(),
+        album: a.title.clone(),
+        album_performer: a.performer.clone(),
+        songwriter: a.songwriter.clone(),
+        composer: a.composer.clone(),
+        arranger: a.arranger.clone(),
+        message: a.message.clone(),
+        genre: album_genre(project),
+        upc: project.disc().upc.unwrap_or_default(),
+        cover: load_cover(project, opts)?,
+        ..Default::default()
+    })
+}
+
+fn track_tags(project: &Project, i: usize, opts: &AudioExportOptions) -> Result<Tags> {
+    let disc = project.disc();
+    let t = &project.tracks[i].text;
+    let a = &project.album.text;
+    let performer = if t.performer.is_empty() {
+        &a.performer
+    } else {
+        &t.performer
+    };
+    Ok(Tags {
+        title: t.title.clone(),
+        performer: performer.clone(),
+        album: a.title.clone(),
+        album_performer: a.performer.clone(),
+        songwriter: t.songwriter.clone(),
+        composer: t.composer.clone(),
+        arranger: t.arranger.clone(),
+        message: t.message.clone(),
+        genre: album_genre(project),
+        isrc: disc.tracks[i].isrc.clone().unwrap_or_default(),
+        upc: disc.upc.unwrap_or_default(),
+        track: Some((i as u32 + 1, disc.tracks.len() as u32)),
+        cover: load_cover(project, opts)?,
+    })
+}
+
+/// Expands the file name template for track `track_index` and appends the extension.
+pub fn render_filename(project: &Project, track_index: usize, opts: &AudioExportOptions) -> String {
+    let disc = project.disc();
+    let track = project.tracks.get(track_index);
+    let text = |f: fn(&crate::cdtext::TextFields) -> &String| {
+        track.map(|t| f(&t.text).clone()).unwrap_or_default()
+    };
+    let n = track_index + 1;
+    let value = |name: &str, spec: Option<&str>| -> Option<String> {
+        Some(match name {
+            "track" => match spec.and_then(|s| s.parse::<usize>().ok()) {
+                Some(width) => format!("{n:0width$}"),
+                None => n.to_string(),
+            },
+            "title" => text(|t| &t.title),
+            "performer" => {
+                let p = text(|t| &t.performer);
+                if p.is_empty() {
+                    project.album.text.performer.clone()
+                } else {
+                    p
+                }
+            }
+            "album" => project.album.text.title.clone(),
+            "album_performer" => project.album.text.performer.clone(),
+            "isrc" => disc
+                .tracks
+                .get(track_index)
+                .and_then(|t| t.isrc.clone())
+                .unwrap_or_default(),
+            "upc" => disc.upc.clone().unwrap_or_default(),
+            "rate" => opts.sample_rate.to_string(),
+            "bits" => opts.bit_depth.to_string(),
+            _ => return None,
+        })
+    };
+    let mut out = String::new();
+    let mut rest = opts.filename_template.as_str();
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        let Some(close) = after.find('}') else {
+            out.push_str(&rest[open..]);
+            rest = "";
+            break;
+        };
+        let token = &after[..close];
+        let (name, spec) = match token.split_once(':') {
+            Some((n, s)) => (n, Some(s)),
+            None => (token, None),
+        };
+        match value(name.trim(), spec) {
+            Some(v) => out.push_str(&v),
+            None => out.push_str(&rest[open..open + close + 2]),
+        }
+        rest = &after[close + 1..];
+    }
+    out.push_str(rest);
+    let mut stem = sanitize(&out);
+    if stem.is_empty() {
+        stem = format!("Track {n:02}");
+    }
+    format!("{stem}.{}", opts.format.extension())
+}
+
+/// Makes a string safe as a file name on macOS, Windows and Linux.
+pub(crate) fn sanitize(name: &str) -> String {
+    let replaced: String = name
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect();
+    let mut s = replaced.split_whitespace().collect::<Vec<_>>().join(" ");
+    s = s
+        .trim_start_matches(['.', ' '])
+        .trim_end_matches(['.', ' '])
+        .to_string();
+    if s.chars().count() > 180 {
+        s = s
+            .chars()
+            .take(180)
+            .collect::<String>()
+            .trim_end()
+            .to_string();
+    }
+    let base = s.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let reserved = matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((base.starts_with("COM") || base.starts_with("LPT"))
+            && base.len() == 4
+            && base.as_bytes()[3].is_ascii_digit());
+    if reserved {
+        s.insert(0, '_');
+    }
+    s
+}
+
+/// Timeline frames of track `i` as exported: index 01 (or 00) to the track end.
+fn track_region(project: &Project, i: usize, opts: &AudioExportOptions) -> Result<(u32, u32)> {
+    let disc = project.disc();
+    let t = disc
+        .tracks
+        .get(i)
+        .ok_or_else(|| Error::Project(format!("there is no track {}", i + 1)))?;
+    let from = if opts.include_own_pregap {
+        t.first()
+    } else {
+        t.start
+    };
+    let to = if opts.include_next_pregap {
+        disc.tracks.get(i + 1).map_or(disc.lead_out, |n| n.start)
+    } else {
+        disc.track_end(i)
+    };
+    Ok((from, to))
+}
+
+fn album_dir(project: &Project, dir: &Path, opts: &AudioExportOptions) -> PathBuf {
+    if !opts.subfolder_from_album {
+        return dir.to_path_buf();
+    }
+    let name = sanitize(&project.album.text.title);
+    dir.join(if name.is_empty() {
+        "Untitled album".into()
+    } else {
+        name
+    })
+}
+
+/// Writes one file per track into `dir` (or an album subfolder of it). Returns the paths.
+pub fn export_tracks(
+    project: &Project,
+    dir: &Path,
+    opts: &AudioExportOptions,
+    progress: &mut dyn FnMut(f32) -> bool,
+) -> Result<Vec<PathBuf>> {
+    let dir = album_dir(project, dir, opts);
+    fs::create_dir_all(&dir).at(&dir)?;
+    let regions = (0..project.tracks.len())
+        .map(|i| track_region(project, i, opts))
+        .collect::<Result<Vec<_>>>()?;
+    let total: u64 = regions
+        .iter()
+        .map(|(a, b)| b.saturating_sub(*a) as u64)
+        .sum();
+    let mut done = 0u64;
+    let mut used = HashSet::new();
+    let mut paths = Vec::new();
+    for (i, (from, to)) in regions.into_iter().enumerate() {
+        let name = render_filename(project, i, opts);
+        let path = dir.join(unique_name(&name, &mut used));
+        let tags = track_tags(project, i, opts)?;
+        let len = to.saturating_sub(from) as u64;
+        export_region(project, from, to, &path, opts, &tags, &mut |f| {
+            progress((done as f32 + f * len as f32) / total.max(1) as f32)
+        })?;
+        done += len;
+        paths.push(path);
+    }
+    Ok(paths)
+}
+
+/// `name`, or `name (2)` and so on if the name (ignoring case) was used before.
+pub(crate) fn unique_name(name: &str, used: &mut HashSet<String>) -> String {
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 => (&name[..i], &name[i..]),
+        _ => (name, ""),
+    };
+    let mut candidate = name.to_string();
+    let mut n = 2;
+    while !used.insert(candidate.to_lowercase()) {
+        candidate = format!("{stem} ({n}){ext}");
+        n += 1;
+    }
+    candidate
+}
+
+/// Writes track `index` (0-based) to `path`.
+pub fn export_track(
+    project: &Project,
+    index: usize,
+    path: &Path,
+    opts: &AudioExportOptions,
+    progress: &mut dyn FnMut(f32) -> bool,
+) -> Result<()> {
+    let (from, to) = track_region(project, index, opts)?;
+    let tags = track_tags(project, index, opts)?;
+    export_region(project, from, to, path, opts, &tags, progress)
+}
+
+/// Writes the disc from track 1 index 01 to the lead-out as one file.
+pub fn export_whole_disc(
+    project: &Project,
+    path: &Path,
+    opts: &AudioExportOptions,
+    progress: &mut dyn FnMut(f32) -> bool,
+) -> Result<()> {
+    let from = project
+        .tracks
+        .first()
+        .ok_or_else(|| Error::Project("the project has no tracks".into()))?
+        .start;
+    export_disc_from(project, from, path, opts, progress)
+}
+
+/// Writes the disc from frame `from` to the lead-out with album tags.
+pub(crate) fn export_disc_from(
+    project: &Project,
+    from: u32,
+    path: &Path,
+    opts: &AudioExportOptions,
+    progress: &mut dyn FnMut(f32) -> bool,
+) -> Result<()> {
+    let tags = disc_tags(project, opts)?;
+    export_region(project, from, project.end, path, opts, &tags, progress)
+}
+
+fn export_region(
+    project: &Project,
+    from: u32,
+    to: u32,
+    path: &Path,
+    opts: &AudioExportOptions,
+    tags: &Tags,
+    progress: &mut dyn FnMut(f32) -> bool,
+) -> Result<()> {
+    opts.check(path)?;
+    if to <= from {
+        return Err(bad(path, "the region to export is empty"));
+    }
+    let rate = opts.sample_rate as u64;
+    let start = frames_to_samples(from);
+    let len = frames_to_samples(to - from);
+    // Exact: every supported rate holds a whole number of samples per CD frame.
+    let frames_out = len * rate / SAMPLE_RATE as u64;
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".partial");
+    let tmp = PathBuf::from(tmp);
+    let result = (|| {
+        let mut sink: Box<dyn Sink> = match opts.format {
+            AudioFormat::Wav => Box::new(WavSink::create(
+                &tmp,
+                opts,
+                tags,
+                frames_out,
+                start * rate / SAMPLE_RATE as u64,
+            )?),
+            AudioFormat::Aiff => Box::new(AiffSink::create(&tmp, opts, tags, frames_out)?),
+            AudioFormat::Flac => Box::new(FlacSink::create(&tmp, opts, tags)?),
+        };
+        render(
+            project,
+            start,
+            len,
+            opts.sample_rate,
+            &tmp,
+            &mut *sink,
+            progress,
+        )?;
+        sink.finish()
+    })();
+    match result {
+        Ok(()) => fs::rename(&tmp, path).at(path),
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            Err(e)
+        }
+    }
+}
+
+/// Mixes `len` timeline samples from `start` and feeds them to `sink` at `rate`.
+fn render(
+    project: &Project,
+    start: u64,
+    len: u64,
+    rate: u32,
+    path: &Path,
+    sink: &mut dyn Sink,
+    progress: &mut dyn FnMut(f32) -> bool,
+) -> Result<()> {
+    let mut mixer = Mixer::new(project)?;
+    let mut buf = vec![0f32; 2 * BLOCK];
+    let mut done = 0u64;
+    if rate == SAMPLE_RATE {
+        while done < len {
+            let n = (len - done).min(BLOCK as u64) as usize;
+            mixer.render(start + done, &mut buf[..2 * n])?;
+            sink.write(&buf[..2 * n])?;
+            done += n as u64;
+            if !progress(done as f32 / len as f32) {
+                return Err(Error::Cancelled);
+            }
+        }
+        return Ok(());
+    }
+
+    let total = len * rate as u64 / SAMPLE_RATE as u64;
+    let params = SincInterpolationParameters {
+        sinc_len: 256,
+        f_cutoff: 0.95,
+        interpolation: SincInterpolationType::Cubic,
+        oversampling_factor: 256,
+        window: WindowFunction::BlackmanHarris2,
+    };
+    let mut rs = SincFixedIn::<f32>::new(rate as f64 / SAMPLE_RATE as f64, 1.0, params, BLOCK, 2)
+        .map_err(|e| bad(path, e))?;
+    // Start one CD frame early so the filter settles on real audio, and read past the end
+    // (the mixer returns silence there) until the output is complete.
+    let pre = start.min(SAMPLES_PER_FRAME);
+    let mut skip = rs.output_delay() as u64 + pre * rate as u64 / SAMPLE_RATE as u64;
+    let mut pos = start - pre;
+    let mut input = vec![vec![0f32; BLOCK]; 2];
+    let mut out = Vec::with_capacity(4 * BLOCK);
+    while done < total {
+        let need = rs.input_frames_next();
+        if buf.len() < 2 * need {
+            buf.resize(2 * need, 0.0);
+        }
+        mixer.render(pos, &mut buf[..2 * need])?;
+        pos += need as u64;
+        for ch in &mut input {
+            ch.resize(need, 0.0);
+        }
+        for (k, f) in buf[..2 * need].as_chunks::<2>().0.iter().enumerate() {
+            input[0][k] = f[0];
+            input[1][k] = f[1];
+        }
+        let res = rs.process(&input, None).map_err(|e| bad(path, e))?;
+        let n = res[0].len() as u64;
+        let from = skip.min(n);
+        skip -= from;
+        let take = (n - from).min(total - done);
+        out.clear();
+        for k in from..from + take {
+            out.push(res[0][k as usize]);
+            out.push(res[1][k as usize]);
+        }
+        if !out.is_empty() {
+            sink.write(&out)?;
+        }
+        done += take;
+        if !progress(done as f32 / total as f32) {
+            return Err(Error::Cancelled);
+        }
+    }
+    Ok(())
+}
+
+trait Sink {
+    /// Interleaved stereo at the output rate.
+    fn write(&mut self, samples: &[f32]) -> Result<()>;
+    fn finish(self: Box<Self>) -> Result<()>;
+}
+
+fn quantizer(opts: &AudioExportOptions) -> Quantizer {
+    let mut q = Quantizer::new(opts.bit_depth.min(24) as u32);
+    q.dither = opts.dither;
+    q
+}
+
+/// Appends a RIFF-style chunk with its padding byte.
+fn chunk(out: &mut Vec<u8>, id: &[u8; 4], body: &[u8], big_endian: bool) {
+    out.extend_from_slice(id);
+    let len = body.len() as u32;
+    out.extend_from_slice(&if big_endian {
+        len.to_be_bytes()
+    } else {
+        len.to_le_bytes()
+    });
+    out.extend_from_slice(body);
+    if body.len() % 2 == 1 {
+        out.push(0);
+    }
+}
+
+struct WavSink {
+    path: PathBuf,
+    out: BufWriter<File>,
+    bytes: usize,
+    quantizer: Quantizer,
+    buf: Vec<u8>,
+}
+
+impl WavSink {
+    fn create(
+        path: &Path,
+        opts: &AudioExportOptions,
+        tags: &Tags,
+        frames: u64,
+        time_reference: u64,
+    ) -> Result<Self> {
+        let bytes = (opts.bit_depth / 8) as usize;
+        let float = opts.bit_depth == 32;
+        let block = 2 * bytes as u16;
+        let rate = opts.sample_rate;
+
+        let mut fmt = Vec::new();
+        fmt.extend_from_slice(&(if float { 3u16 } else { 1 }).to_le_bytes());
+        fmt.extend_from_slice(&2u16.to_le_bytes());
+        fmt.extend_from_slice(&rate.to_le_bytes());
+        fmt.extend_from_slice(&(rate * block as u32).to_le_bytes());
+        fmt.extend_from_slice(&block.to_le_bytes());
+        fmt.extend_from_slice(&opts.bit_depth.to_le_bytes());
+        if float {
+            fmt.extend_from_slice(&0u16.to_le_bytes());
+        }
+        let mut meta = Vec::new();
+        chunk(&mut meta, b"fmt ", &fmt, false);
+        if float {
+            chunk(
+                &mut meta,
+                b"fact",
+                &(frames.min(u32::MAX as u64) as u32).to_le_bytes(),
+                false,
+            );
+        }
+        if opts.write_bwf {
+            chunk(
+                &mut meta,
+                b"bext",
+                &bext(tags, time_reference, rate, opts.bit_depth),
+                false,
+            );
+            if !tags.isrc.is_empty() {
+                chunk(&mut meta, b"axml", axml(&tags.isrc).as_bytes(), false);
+            }
+        }
+        if opts.write_riff_info {
+            chunk(&mut meta, b"LIST", &riff_info(tags), false);
+        }
+        if opts.write_id3 {
+            chunk(&mut meta, b"id3 ", &id3_tag(tags, path)?, false);
+        }
+
+        let data_len = frames * block as u64;
+        // WAVE id, the ds64/JUNK chunk, metadata, data header, data.
+        let riff_len = 4 + 36 + meta.len() as u64 + 8 + data_len;
+        let rf64 = riff_len > u32::MAX as u64;
+        let mut h = Vec::with_capacity(meta.len() + 64);
+        h.extend_from_slice(if rf64 { b"RF64" } else { b"RIFF" });
+        h.extend_from_slice(&(riff_len.min(u32::MAX as u64) as u32).to_le_bytes());
+        h.extend_from_slice(b"WAVE");
+        // A JUNK chunk keeps room for ds64 so both layouts are the same size.
+        let mut ds64 = Vec::with_capacity(28);
+        if rf64 {
+            ds64.extend_from_slice(&riff_len.to_le_bytes());
+            ds64.extend_from_slice(&data_len.to_le_bytes());
+            ds64.extend_from_slice(&frames.to_le_bytes());
+            ds64.extend_from_slice(&0u32.to_le_bytes());
+        } else {
+            ds64.resize(28, 0);
+        }
+        chunk(&mut h, if rf64 { b"ds64" } else { b"JUNK" }, &ds64, false);
+        h.extend_from_slice(&meta);
+        h.extend_from_slice(b"data");
+        h.extend_from_slice(&(data_len.min(u32::MAX as u64) as u32).to_le_bytes());
+
+        let mut out = BufWriter::with_capacity(1 << 20, File::create(path).at(path)?);
+        out.write_all(&h).at(path)?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            out,
+            bytes,
+            quantizer: quantizer(opts),
+            buf: Vec::new(),
+        })
+    }
+}
+
+impl Sink for WavSink {
+    fn write(&mut self, samples: &[f32]) -> Result<()> {
+        self.buf.clear();
+        for &s in samples {
+            if self.bytes == 4 {
+                self.buf.extend_from_slice(&s.to_le_bytes());
+            } else {
+                let v = self.quantizer.quantize(s);
+                self.buf.extend_from_slice(&v.to_le_bytes()[..self.bytes]);
+            }
+        }
+        self.out.write_all(&self.buf).at(&self.path)
+    }
+
+    fn finish(mut self: Box<Self>) -> Result<()> {
+        self.out.flush().at(&self.path)
+    }
+}
+
+struct AiffSink {
+    path: PathBuf,
+    out: BufWriter<File>,
+    bytes: usize,
+    quantizer: Quantizer,
+    buf: Vec<u8>,
+}
+
+impl AiffSink {
+    fn create(path: &Path, opts: &AudioExportOptions, tags: &Tags, frames: u64) -> Result<Self> {
+        let bytes = (opts.bit_depth / 8) as usize;
+        let float = opts.bit_depth == 32;
+        let data_len = frames * 2 * bytes as u64;
+
+        let mut comm = Vec::new();
+        comm.extend_from_slice(&2u16.to_be_bytes());
+        comm.extend_from_slice(&(frames.min(u32::MAX as u64) as u32).to_be_bytes());
+        comm.extend_from_slice(&opts.bit_depth.to_be_bytes());
+        comm.extend_from_slice(&f64_to_extended(opts.sample_rate as f64));
+        let mut meta = Vec::new();
+        if float {
+            comm.extend_from_slice(b"fl32");
+            let name = b"32-bit floating point";
+            comm.push(name.len() as u8);
+            comm.extend_from_slice(name);
+            if (name.len() + 1) % 2 == 1 {
+                comm.push(0);
+            }
+            chunk(&mut meta, b"FVER", &0xA280_5140u32.to_be_bytes(), true);
+        }
+        chunk(&mut meta, b"COMM", &comm, true);
+        if opts.write_id3 {
+            chunk(&mut meta, b"ID3 ", &id3_tag(tags, path)?, true);
+        }
+        let form_len = 4 + meta.len() as u64 + 16 + data_len;
+        if form_len > u32::MAX as u64 {
+            return Err(bad(
+                path,
+                "an AIFF file cannot hold more than 4 GB; export WAV (RF64) or FLAC instead",
+            ));
+        }
+        let mut h = Vec::with_capacity(meta.len() + 32);
+        h.extend_from_slice(b"FORM");
+        h.extend_from_slice(&(form_len as u32).to_be_bytes());
+        h.extend_from_slice(if float { b"AIFC" } else { b"AIFF" });
+        h.extend_from_slice(&meta);
+        h.extend_from_slice(b"SSND");
+        h.extend_from_slice(&((8 + data_len) as u32).to_be_bytes());
+        h.extend_from_slice(&[0; 8]);
+
+        let mut out = BufWriter::with_capacity(1 << 20, File::create(path).at(path)?);
+        out.write_all(&h).at(path)?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            out,
+            bytes,
+            quantizer: quantizer(opts),
+            buf: Vec::new(),
+        })
+    }
+}
+
+impl Sink for AiffSink {
+    fn write(&mut self, samples: &[f32]) -> Result<()> {
+        self.buf.clear();
+        for &s in samples {
+            if self.bytes == 4 {
+                self.buf.extend_from_slice(&s.to_be_bytes());
+            } else {
+                let v = self.quantizer.quantize(s);
+                self.buf
+                    .extend_from_slice(&v.to_be_bytes()[4 - self.bytes..]);
+            }
+        }
+        self.out.write_all(&self.buf).at(&self.path)
+    }
+
+    fn finish(mut self: Box<Self>) -> Result<()> {
+        self.out.flush().at(&self.path)
+    }
+}
+
+/// Streams FLAC frames, then fills in STREAMINFO once totals and the MD5 are known.
+struct FlacSink {
+    path: PathBuf,
+    out: BufWriter<File>,
+    quantizer: Quantizer,
+    config: Verified<flacenc::config::Encoder>,
+    info: StreamInfo,
+    framebuf: FrameBuf,
+    context: Context,
+    pending: Vec<i32>,
+    frame_number: usize,
+    frame_sizes: (usize, usize),
+}
+
+impl FlacSink {
+    fn create(path: &Path, opts: &AudioExportOptions, tags: &Tags) -> Result<Self> {
+        let flac_err = |e: &dyn std::fmt::Display| bad(path, format!("FLAC encoder: {e}"));
+        let bits = opts.bit_depth as usize;
+        let info = StreamInfo::new(opts.sample_rate as usize, 2, bits).map_err(|e| flac_err(&e))?;
+        let config = flacenc::config::Encoder::default()
+            .into_verified()
+            .map_err(|(_, e)| flac_err(&e))?;
+
+        let mut blocks: Vec<(u8, Vec<u8>)> = Vec::new();
+        if opts.write_vorbis_comments {
+            blocks.push((4, vorbis_comment(tags)));
+        }
+        if let Some((data, img)) = &tags.cover {
+            blocks.push((6, flac_picture(data, img)));
+        }
+        let mut h = b"fLaC".to_vec();
+        let mut header = |kind: u8, body: &[u8], last: bool| -> Result<()> {
+            if body.len() >= 1 << 24 {
+                return Err(bad(path, "metadata block too large for FLAC (16 MB)"));
+            }
+            h.push(kind | if last { 0x80 } else { 0 });
+            h.extend_from_slice(&(body.len() as u32).to_be_bytes()[1..]);
+            h.extend_from_slice(body);
+            Ok(())
+        };
+        header(0, &[0; 34], blocks.is_empty())?;
+        for (i, (kind, body)) in blocks.iter().enumerate() {
+            header(*kind, body, i + 1 == blocks.len())?;
+        }
+        let mut out = BufWriter::with_capacity(1 << 20, File::create(path).at(path)?);
+        out.write_all(&h).at(path)?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            out,
+            quantizer: quantizer(opts),
+            config,
+            info,
+            framebuf: FrameBuf::with_size(2, FLAC_BLOCK).map_err(|e| flac_err(&e))?,
+            context: Context::new(bits, 2),
+            pending: Vec::with_capacity(4 * FLAC_BLOCK),
+            frame_number: 0,
+            frame_sizes: (usize::MAX, 0),
+        })
+    }
+
+    fn encode(&mut self, samples: &[i32]) -> Result<()> {
+        let path = &self.path;
+        let err = |e: &dyn std::fmt::Display| bad(path, format!("FLAC encoder: {e}"));
+        self.framebuf
+            .fill_interleaved(samples)
+            .map_err(|e| err(&e))?;
+        self.context
+            .fill_interleaved(samples)
+            .map_err(|e| err(&e))?;
+        let frame = flacenc::encode_fixed_size_frame(
+            &self.config,
+            &self.framebuf,
+            self.frame_number,
+            &self.info,
+        )
+        .map_err(|e| err(&e))?;
+        let bytes = flac_bytes(&frame).map_err(|e| err(&e))?;
+        self.frame_sizes = (
+            self.frame_sizes.0.min(bytes.len()),
+            self.frame_sizes.1.max(bytes.len()),
+        );
+        self.frame_number += 1;
+        self.out.write_all(&bytes).at(&self.path)
+    }
+}
+
+impl Sink for FlacSink {
+    fn write(&mut self, samples: &[f32]) -> Result<()> {
+        for &s in samples {
+            let v = self.quantizer.quantize(s);
+            self.pending.push(v);
+        }
+        let block = 2 * FLAC_BLOCK;
+        let mut at = 0;
+        let pending = std::mem::take(&mut self.pending);
+        while pending.len() - at >= block {
+            self.encode(&pending[at..at + block])?;
+            at += block;
+        }
+        self.pending = pending[at..].to_vec();
+        Ok(())
+    }
+
+    fn finish(mut self: Box<Self>) -> Result<()> {
+        if !self.pending.is_empty() {
+            let rest = std::mem::take(&mut self.pending);
+            self.encode(&rest)?;
+        }
+        let path = self.path.clone();
+        let err = |e: &dyn std::fmt::Display| bad(&path, format!("FLAC encoder: {e}"));
+        let mut info = self.info.clone();
+        info.set_block_sizes(FLAC_BLOCK, FLAC_BLOCK)
+            .map_err(|e| err(&e))?;
+        if self.frame_number > 0 {
+            info.set_frame_sizes(self.frame_sizes.0, self.frame_sizes.1)
+                .map_err(|e| err(&e))?;
+        }
+        info.set_md5_digest(&self.context.md5_digest());
+        info.set_total_samples(self.context.total_samples());
+        self.out.seek(SeekFrom::Start(8)).at(&path)?;
+        let bytes = flac_bytes(&info).map_err(|e| err(&e))?;
+        self.out.write_all(&bytes).at(&path)?;
+        self.out.flush().at(&path)
+    }
+}
+
+fn flac_bytes(c: &impl BitRepr) -> std::result::Result<Vec<u8>, String> {
+    let mut sink = ByteSink::new();
+    c.write(&mut sink).map_err(|e| e.to_string())?;
+    Ok(sink.into_inner())
+}
+
+fn ascii_field(out: &mut Vec<u8>, s: &str, len: usize) {
+    let mut b: Vec<u8> = s
+        .chars()
+        .map(|c| {
+            if c.is_ascii() && !c.is_control() {
+                c as u8
+            } else {
+                b'?'
+            }
+        })
+        .take(len)
+        .collect();
+    b.resize(len, 0);
+    out.extend_from_slice(&b);
+}
+
+/// BWF `bext` chunk, version 1.
+fn bext(tags: &Tags, time_reference: u64, rate: u32, bits: u16) -> Vec<u8> {
+    let description = match (tags.performer.is_empty(), tags.title.is_empty()) {
+        (false, false) => format!("{} - {}", tags.performer, tags.title),
+        (true, _) => tags.title.clone(),
+        (false, true) => tags.performer.clone(),
+    };
+    let now = chrono::Local::now();
+    let mut b = Vec::with_capacity(700);
+    ascii_field(&mut b, &description, 256);
+    ascii_field(&mut b, SOFTWARE, 32);
+    ascii_field(&mut b, &tags.isrc, 32);
+    ascii_field(&mut b, &now.format("%Y-%m-%d").to_string(), 10);
+    ascii_field(&mut b, &now.format("%H:%M:%S").to_string(), 8);
+    b.extend_from_slice(&time_reference.to_le_bytes());
+    b.extend_from_slice(&1u16.to_le_bytes());
+    b.resize(b.len() + 64 + 190, 0);
+    let format = if bits == 32 { "FLOAT" } else { "PCM" };
+    b.extend_from_slice(
+        format!("A={format},F={rate},W={bits},M=stereo,T={SOFTWARE}\r\n").as_bytes(),
+    );
+    b
+}
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// EBU Tech 3352 ISRC carried in an EBUCore `aXML` chunk.
+fn axml(isrc: &str) -> String {
+    format!(
+        concat!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>"#,
+            r#"<ebuCoreMain xmlns="urn:ebu:metadata-schema:ebuCore_2014" xmlns:dc="http://purl.org/dc/elements/1.1/">"#,
+            r#"<coreMetadata><identifier typeLabel="GUID" typeDefinition="Globally Unique Identifier" "#,
+            r#"formatLabel="ISRC" formatDefinition="International Standard Recording Code">"#,
+            r#"<dc:identifier>ISRC:{}</dc:identifier></identifier></coreMetadata></ebuCoreMain>"#
+        ),
+        xml_escape(isrc)
+    )
+}
+
+/// `INFO` list body (the caller wraps it in a `LIST` chunk).
+fn riff_info(tags: &Tags) -> Vec<u8> {
+    let track = tags.track.map(|(n, _)| n.to_string()).unwrap_or_default();
+    let fields: [(&[u8; 4], &str); 7] = [
+        (b"INAM", &tags.title),
+        (b"IART", &tags.performer),
+        (b"IPRD", &tags.album),
+        (b"ICMT", &tags.message),
+        (b"IGNR", &tags.genre),
+        (b"ITRK", &track),
+        (b"ISFT", SOFTWARE),
+    ];
+    let mut b = b"INFO".to_vec();
+    for (id, value) in fields {
+        if !value.is_empty() {
+            let mut v = value.as_bytes().to_vec();
+            v.push(0);
+            chunk(&mut b, id, &v, false);
+        }
+    }
+    b
+}
+
+fn id3_tag(tags: &Tags, path: &Path) -> Result<Vec<u8>> {
+    use id3::frame::{Comment, ExtendedText, Picture, PictureType};
+    use id3::{Frame, Tag, TagLike, Version};
+    let mut t = Tag::new();
+    let set = |t: &mut Tag, id: &str, v: &str| {
+        if !v.is_empty() {
+            t.add_frame(Frame::text(id, v));
+        }
+    };
+    set(&mut t, "TIT2", &tags.title);
+    set(&mut t, "TPE1", &tags.performer);
+    set(&mut t, "TALB", &tags.album);
+    set(&mut t, "TPE2", &tags.album_performer);
+    set(&mut t, "TEXT", &tags.songwriter);
+    set(&mut t, "TCOM", &tags.composer);
+    set(&mut t, "TCON", &tags.genre);
+    set(&mut t, "TSRC", &tags.isrc);
+    if let Some((n, total)) = tags.track {
+        t.set_track(n);
+        t.set_total_tracks(total);
+    }
+    for (description, value) in [("ARRANGER", &tags.arranger), ("BARCODE", &tags.upc)] {
+        if !value.is_empty() {
+            t.add_frame(ExtendedText {
+                description: description.into(),
+                value: value.clone(),
+            });
+        }
+    }
+    if !tags.message.is_empty() {
+        t.add_frame(Comment {
+            lang: "eng".into(),
+            description: String::new(),
+            text: tags.message.clone(),
+        });
+    }
+    if let Some((data, img)) = &tags.cover {
+        t.add_frame(Picture {
+            mime_type: img.mime().into(),
+            picture_type: PictureType::CoverFront,
+            description: String::new(),
+            data: data.clone(),
+        });
+    }
+    let mut out = Vec::new();
+    t.write_to(&mut out, Version::Id3v24)
+        .map_err(|e| bad(path, format!("ID3: {e}")))?;
+    Ok(out)
+}
+
+fn vorbis_comment(tags: &Tags) -> Vec<u8> {
+    let (track, total) = tags
+        .track
+        .map(|(n, t)| (n.to_string(), t.to_string()))
+        .unwrap_or_default();
+    let fields = [
+        ("TITLE", &tags.title),
+        ("ARTIST", &tags.performer),
+        ("ALBUM", &tags.album),
+        ("ALBUMARTIST", &tags.album_performer),
+        ("LYRICIST", &tags.songwriter),
+        ("COMPOSER", &tags.composer),
+        ("ARRANGER", &tags.arranger),
+        ("COMMENT", &tags.message),
+        ("GENRE", &tags.genre),
+        ("ISRC", &tags.isrc),
+        ("TRACKNUMBER", &track),
+        ("TRACKTOTAL", &total),
+        ("BARCODE", &tags.upc),
+    ];
+    let entries: Vec<String> = fields
+        .iter()
+        .filter(|(_, v)| !v.is_empty())
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect();
+    let mut b = Vec::new();
+    b.extend_from_slice(&(SOFTWARE.len() as u32).to_le_bytes());
+    b.extend_from_slice(SOFTWARE.as_bytes());
+    b.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+    for e in entries {
+        b.extend_from_slice(&(e.len() as u32).to_le_bytes());
+        b.extend_from_slice(e.as_bytes());
+    }
+    b
+}
+
+fn flac_picture(data: &[u8], img: &Image) -> Vec<u8> {
+    let mut b = Vec::with_capacity(data.len() + 64);
+    let mime = img.mime();
+    b.extend_from_slice(&3u32.to_be_bytes());
+    b.extend_from_slice(&(mime.len() as u32).to_be_bytes());
+    b.extend_from_slice(mime.as_bytes());
+    b.extend_from_slice(&0u32.to_be_bytes());
+    b.extend_from_slice(&img.width.to_be_bytes());
+    b.extend_from_slice(&img.height.to_be_bytes());
+    b.extend_from_slice(&(img.components as u32 * img.bits as u32).to_be_bytes());
+    b.extend_from_slice(&0u32.to_be_bytes());
+    b.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    b.extend_from_slice(data);
+    b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_wav_becomes_rf64() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("big.wav");
+        let opts = AudioExportOptions {
+            write_bwf: false,
+            write_id3: false,
+            write_riff_info: false,
+            ..Default::default()
+        };
+        let frames = 1_200_000_000u64;
+        let sink = WavSink::create(&path, &opts, &Tags::default(), frames, 0).unwrap();
+        Box::new(sink).finish().unwrap();
+        let h = fs::read(&path).unwrap();
+        assert_eq!(&h[0..4], b"RF64");
+        assert_eq!(&h[4..8], &[0xFF; 4]);
+        assert_eq!(&h[12..16], b"ds64");
+        let data = u64::from_le_bytes(h[28..36].try_into().unwrap());
+        assert_eq!(data, frames * 4);
+        assert_eq!(u64::from_le_bytes(h[36..44].try_into().unwrap()), frames);
+        assert_eq!(&h[h.len() - 8..h.len() - 4], b"data");
+        assert_eq!(&h[h.len() - 4..], &[0xFF; 4]);
+    }
+
+    #[test]
+    fn sanitises_file_names() {
+        assert_eq!(sanitize(" a/b:c*d?  e. "), "a_b_c_d_ e");
+        assert_eq!(sanitize("con"), "_con");
+        assert_eq!(sanitize("COM1.txt"), "_COM1.txt");
+        assert_eq!(sanitize("Console"), "Console");
+        assert_eq!(sanitize("..hidden"), "hidden");
+    }
+
+    #[test]
+    fn de_duplicates_names() {
+        let mut used = HashSet::new();
+        assert_eq!(unique_name("A.wav", &mut used), "A.wav");
+        assert_eq!(unique_name("a.wav", &mut used), "a (2).wav");
+        assert_eq!(unique_name("A.wav", &mut used), "A (3).wav");
+    }
+}

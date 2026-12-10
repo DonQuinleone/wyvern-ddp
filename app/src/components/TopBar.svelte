@@ -1,0 +1,220 @@
+<script lang="ts">
+  import { app } from "../lib/store.svelte";
+  import { msf, clock, SPF } from "../lib/time";
+  import { api } from "../lib/api";
+  import Icon from "./Icon.svelte";
+
+  let { onprev, onnext }: { onprev: () => void; onnext: () => void } = $props();
+  const doc = $derived(app.doc);
+  const frame = $derived(doc ? Math.floor(doc.playhead / SPF) : 0);
+  const track = $derived(doc ? doc.trackAt(frame) : -1);
+  const t = $derived(doc && track >= 0 ? doc.project.tracks[track] : null);
+  const rel = $derived(t ? frame - t.start : 0);
+  const index = $derived.by(() => {
+    if (!t) return 0;
+    if (frame < t.start) return 0;
+    let k = 1;
+    t.indexes.forEach((ix, n) => {
+      if (frame >= ix) k = n + 2;
+    });
+    return k;
+  });
+
+  function setVolume(e: Event) {
+    app.settings.volumeDb = Number((e.currentTarget as HTMLInputElement).value);
+    api.setVolume(app.settings.volumeDb <= -60 ? 0 : 10 ** (app.settings.volumeDb / 20));
+  }
+</script>
+
+<header data-tauri-drag-region>
+  <nav class="tabs" data-tauri-drag-region>
+    {#each app.docs as d, i (d.uid)}
+      <div class="tab" class:active={i === app.active}>
+        <button class="ghost name" onclick={() => app.activate(i)} title={d.path ?? "Not saved yet"}>
+          {d.name}{#if d.dirty}<span class="dirty" aria-label="unsaved">•</span>{/if}
+        </button>
+        <button class="ghost close" title="Close project" onclick={() => window.dispatchEvent(new CustomEvent("close-doc", { detail: i }))}>
+          <Icon name="x" size={11} />
+        </button>
+      </div>
+    {/each}
+    <button class="ghost icon" title="New project" onclick={() => app.newDoc()}><Icon name="plus" size={13} /></button>
+  </nav>
+
+  <div class="transport">
+    <button class="ghost icon" title="Previous marker (Left arrow)" onclick={onprev}><Icon name="prev" /></button>
+    <button class="play" class:on={app.playing} title="Play or stop (Space)" onclick={() => app.toggle()}>
+      <Icon name={app.playing ? "stop" : "play"} />
+    </button>
+    <button class="ghost icon" title="Next marker (Right arrow)" onclick={onnext}><Icon name="next" /></button>
+    <button
+      class="ghost icon"
+      class:on={doc?.cycle}
+      title="Cycle the selected range (C). Drag on the ruler to set it."
+      onclick={() => doc && (doc.cycle = !doc.cycle)}><Icon name="cycle" /></button
+    >
+    <button
+      class="ghost icon"
+      title="Preview the transition into the selected track (T)"
+      disabled={!doc || doc.selection.kind !== "track" || doc.selection.index === 0}
+      onclick={() => doc && doc.selection.kind === "track" && app.previewTransition(doc.selection.index)}><Icon name="transition" /></button
+    >
+  </div>
+
+  <button class="clock" title="Switch between CD time and clock time" onclick={() => {
+    app.settings.timeDisplay = app.settings.timeDisplay === "msf" ? "clock" : "msf";
+    app.saveSettings();
+  }}>
+    <span class="big mono">{app.settings.timeDisplay === "msf" ? msf(frame) : clock(doc?.playhead ?? 0)}</span>
+    <span class="small">
+      <span><em>Track</em> <b class="mono">{track >= 0 ? String(track + 1).padStart(2, "0") : "--"}</b></span>
+      <span><em>Index</em> <b class="mono">{String(index).padStart(2, "0")}</b></span>
+      <span><em>In track</em> <b class="mono">{msf(rel)}</b></span>
+    </span>
+  </button>
+
+  <div class="right">
+    <label class="vol" title="Monitor volume {app.settings.volumeDb.toFixed(0)} dB">
+      <Icon name="volume" />
+      <input type="range" min="-60" max="0" step="1" value={app.settings.volumeDb} oninput={setVolume} onchange={() => app.saveSettings()} />
+    </label>
+    <button
+      class="ghost icon"
+      title="Switch light or dark"
+      onclick={() => {
+        app.settings.theme = app.theme === "dark" ? "light" : "dark";
+        app.saveSettings();
+      }}><Icon name={app.theme === "dark" ? "sun" : "moon"} /></button
+    >
+    <button class="ghost icon" title="Settings" onclick={() => (app.dialog = "settings")}><Icon name="gear" /></button>
+  </div>
+</header>
+
+<style>
+  header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto minmax(0, 1fr);
+    align-items: center;
+    gap: 16px;
+    height: 56px;
+    padding: 0 12px 0 84px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--line);
+  }
+  .tabs {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    overflow: hidden;
+    min-width: 0;
+  }
+  .tab {
+    display: flex;
+    align-items: center;
+    border-radius: var(--radius-s);
+    min-width: 0;
+  }
+  .tab.active {
+    background: var(--raised);
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+  .tab .name {
+    max-width: 180px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--muted);
+    padding-right: 2px;
+  }
+  .tab.active .name {
+    color: var(--text);
+    font-weight: 500;
+  }
+  .dirty {
+    color: var(--accent);
+    margin-left: 4px;
+  }
+  .close {
+    padding: 0 6px;
+    color: var(--faint);
+    opacity: 0;
+  }
+  .tab:hover .close,
+  .tab.active .close {
+    opacity: 1;
+  }
+  .transport {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+  .play {
+    width: 40px;
+    height: 34px;
+    border-radius: 17px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    margin: 0 4px;
+    background: var(--accent);
+    color: var(--accent-ink);
+    border: 0;
+  }
+  .play.on {
+    background: var(--playhead);
+    color: #1a1200;
+  }
+  .clock {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    background: var(--sunken);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 4px 14px;
+    height: 42px;
+  }
+  .big {
+    font-size: 24px;
+    font-weight: 500;
+    letter-spacing: 0.02em;
+    color: var(--playhead);
+    min-width: 8.2ch;
+    text-align: left;
+  }
+  .small {
+    display: grid;
+    grid-template-columns: auto auto;
+    column-gap: 12px;
+    font-size: 11px;
+    text-align: left;
+  }
+  .small span:last-child {
+    grid-column: 1 / -1;
+  }
+  .small em {
+    font-style: normal;
+    color: var(--faint);
+  }
+  .small b {
+    font-weight: 500;
+    color: var(--muted);
+  }
+  .right {
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 4px;
+  }
+  .vol {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--muted);
+    margin-right: 6px;
+  }
+  .vol input {
+    width: 90px;
+    accent-color: var(--accent);
+  }
+</style>

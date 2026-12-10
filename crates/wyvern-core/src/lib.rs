@@ -1,11 +1,13 @@
 pub mod audio;
 pub mod cdtext;
 pub mod codes;
+pub mod cue;
 pub mod ddp;
 pub mod disc;
 pub mod error;
 pub mod export;
 pub mod import;
+pub mod markers;
 pub mod msf;
 pub mod project;
 pub mod validate;

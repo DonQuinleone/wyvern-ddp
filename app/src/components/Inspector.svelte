@@ -1,0 +1,219 @@
+<script lang="ts">
+  import { open } from "@tauri-apps/plugin-dialog";
+  import { app } from "../lib/store.svelte";
+  import { msf, parseMsf, SPF, RATE } from "../lib/time";
+  import { trackColor } from "../lib/colors";
+  import type { ChannelMap, FadeCurve, TextKey } from "../lib/types";
+  import { TEXT_KEYS } from "../lib/types";
+
+  const GENRES = [
+    "Not used", "Not defined", "Adult contemporary", "Alternative rock", "Children's music", "Classical",
+    "Contemporary Christian", "Country", "Dance", "Easy listening", "Erotic", "Folk", "Gospel", "Hip hop", "Jazz",
+    "Latin", "Musical", "New age", "Opera", "Operetta", "Pop", "Rap", "Reggae", "Rock", "Rhythm and blues",
+    "Sound effects", "Spoken word", "World music",
+  ];
+  const CURVES: { v: FadeCurve; l: string }[] = [
+    { v: "linear", l: "Linear" },
+    { v: "equal-power", l: "Equal power" },
+    { v: "exponential", l: "Exponential" },
+    { v: "logarithmic", l: "Logarithmic" },
+    { v: "s-curve", l: "S-curve" },
+  ];
+  const LABELS: Record<TextKey, string> = {
+    title: "Title",
+    performer: "Performer",
+    songwriter: "Songwriter",
+    composer: "Composer",
+    arranger: "Arranger",
+    message: "Message",
+  };
+
+  const doc = $derived(app.doc);
+  const sel = $derived(doc?.selection ?? { kind: "none" as const });
+  const clip = $derived(doc && sel.kind === "clips" && sel.ids.length === 1 ? doc.project.clips.find((c) => c.id === sel.ids[0]) : undefined);
+  const source = $derived(clip && doc ? doc.project.sources.find((s) => s.id === clip.source) : undefined);
+  const ti = $derived(sel.kind === "track" ? sel.index : -1);
+  const track = $derived(doc && ti >= 0 ? doc.project.tracks[ti] : undefined);
+
+  function setText(i: number | null, k: TextKey, v: string) {
+    if (!doc) return;
+    const cur = i == null ? doc.project.album.text[k] : doc.project.tracks[i].text[k];
+    if (cur !== v) doc.edit(`Edit ${k}`, (p) => (i == null ? (p.album.text[k] = v) : (p.tracks[i].text[k] = v)));
+  }
+
+  function clipEdit(label: string, fn: (c: NonNullable<typeof clip>) => void) {
+    if (!doc || !clip) return;
+    const id = clip.id;
+    doc.edit(label, (p) => fn(p.clips.find((c) => c.id === id)!));
+  }
+
+  const ms = (samples: number) => Math.round((samples / RATE) * 1000);
+
+  async function chooseCover() {
+    const f = await open({ filters: [{ name: "Pictures", extensions: ["jpg", "jpeg", "png"] }] });
+    if (f && doc) doc.edit("Cover picture", (p) => (p.album.cover = f as string));
+  }
+</script>
+
+<section class="inspector">
+  {#if !doc}
+    <p class="hint">No project open.</p>
+  {:else if clip && source}
+    <h3>Clip</h3>
+    <label>Name <input value={clip.name} onblur={(e) => e.currentTarget.value !== clip.name && clipEdit("Rename clip", (c) => (c.name = e.currentTarget.value))} /></label>
+    <div class="grid2">
+      <label>Gain (dB)
+        <input type="number" step="0.1" min="-60" max="24" value={clip.gain_db.toFixed(1)}
+          onchange={(e) => clipEdit("Clip gain", (c) => (c.gain_db = Math.max(-60, Math.min(24, Number(e.currentTarget.value) || 0))))} />
+      </label>
+      <label class="check"><input type="checkbox" checked={clip.muted} onchange={() => clipEdit("Mute clip", (c) => (c.muted = !c.muted))} /> Muted</label>
+    </div>
+    {#each [["fade_in", "Fade in"], ["fade_out", "Fade out"]] as const as [k, l] (k)}
+      <div class="grid2">
+        <label>{l} (ms)
+          <input type="number" min="0" step="10" value={ms(clip[k].length)}
+            onchange={(e) => clipEdit(l, (c) => (c[k].length = Math.max(0, Math.min(c.length, Math.round((Number(e.currentTarget.value) / 1000) * RATE)))))} />
+        </label>
+        <label>Curve
+          <select value={clip[k].curve} onchange={(e) => clipEdit(`${l} curve`, (c) => (c[k].curve = e.currentTarget.value as FadeCurve))}>
+            {#each CURVES as c (c.v)}<option value={c.v}>{c.l}</option>{/each}
+          </select>
+        </label>
+      </div>
+    {/each}
+    <dl>
+      <dt>Position</dt><dd class="mono">{msf(clip.position / SPF)}</dd>
+      <dt>Length</dt><dd class="mono">{msf(clip.length / SPF)}</dd>
+      <dt>File</dt><dd class="path" title={source.path}>{source.path.split(/[\\/]/).pop()}</dd>
+      <dt>Format</dt><dd>{source.info.format.toUpperCase()}, {(source.info.sample_rate / 1000).toFixed(1)} kHz, {source.info.float ? "float" : `${source.info.bits}-bit`}, {source.info.channels === 1 ? "mono" : `${source.info.channels} ch`}</dd>
+      {#if source.converted}<dt>Playback</dt><dd>Converted to 44.1 kHz float</dd>{/if}
+    </dl>
+    {#if source.info.channels === 1 || source.channel_map !== "both"}
+      <label>Mono source plays
+        <select value={source.channel_map} onchange={(e) => doc.edit("Channel map", (p) => (p.sources.find((s) => s.id === source.id)!.channel_map = e.currentTarget.value as ChannelMap))}>
+          <option value="both">On both sides</option>
+          <option value="left">Left only</option>
+          <option value="right">Right only</option>
+        </select>
+      </label>
+    {/if}
+  {:else if track}
+    <h3><span class="sw" style:background={trackColor(ti)}></span>Track {ti + 1}</h3>
+    {#each TEXT_KEYS as k (k)}
+      <label>{LABELS[k]} <input value={track.text[k]} onblur={(e) => setText(ti, k, e.currentTarget.value)} /></label>
+    {/each}
+    <dl>
+      <dt>Index 01</dt><dd class="mono">{msf(track.start)}</dd>
+      <dt>Pause</dt><dd class="mono">{msf(track.start - (track.pregap ?? (ti === 0 ? 0 : track.start)))}</dd>
+      <dt>Length</dt><dd class="mono">{msf(doc.trackEnd(ti) - track.start)}</dd>
+      <dt>ISRC</dt><dd class="mono">{track.isrc || "none"}</dd>
+    </dl>
+  {:else}
+    <h3>Disc</h3>
+    {#each TEXT_KEYS as k (k)}
+      <label>{LABELS[k]} <input value={doc.project.album.text[k]} onblur={(e) => setText(null, k, e.currentTarget.value)} /></label>
+    {/each}
+    <label>Genre
+      <select value={doc.project.album.genre?.code ?? 0}
+        onchange={(e) => {
+          const code = Number(e.currentTarget.value);
+          doc.edit("Genre", (p) => (p.album.genre = code ? { code, text: p.album.genre?.text ?? "" } : null));
+        }}>
+        {#each GENRES as g, i (i)}{#if i !== 1}<option value={i}>{i === 0 ? "None" : g}</option>{/if}{/each}
+      </select>
+    </label>
+    {#if doc.project.album.genre}
+      <label>Genre description <input value={doc.project.album.genre.text} onblur={(e) => doc.edit("Genre text", (p) => (p.album.genre!.text = e.currentTarget.value))} /></label>
+    {/if}
+    <label>Master ID <input value={doc.project.album.master_id} maxlength="48" placeholder="Written into the DDP identifier"
+      onblur={(e) => e.currentTarget.value !== doc.project.album.master_id && doc.edit("Master ID", (p) => (p.album.master_id = e.currentTarget.value))} /></label>
+    <div class="cover">
+      <span>Cover picture</span>
+      {#if doc.project.album.cover}
+        <span class="path" title={doc.project.album.cover}>{doc.project.album.cover.split(/[\\/]/).pop()}</span>
+        <button class="ghost" onclick={() => doc.edit("Remove cover", (p) => (p.album.cover = null))}>Remove</button>
+      {:else}
+        <button onclick={chooseCover}>Choose…</button>
+      {/if}
+    </div>
+    <p class="hint">Select a track in the table or a clip on the timeline to edit it here.</p>
+  {/if}
+</section>
+
+<style>
+  .inspector {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px;
+  }
+  h3 {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0 0 2px;
+    font-size: 14px;
+    font-weight: 600;
+  }
+  .sw {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+  }
+  label {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    font-size: 12px;
+  }
+  label.check {
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    padding-top: 18px;
+  }
+  label input,
+  label select {
+    color: var(--text);
+    font-size: 13px;
+  }
+  .grid2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+  dl {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 4px 10px;
+    margin: 4px 0;
+    font-size: 12px;
+  }
+  dt {
+    color: var(--muted);
+  }
+  dd {
+    margin: 0;
+  }
+  .path {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .cover {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .cover .path {
+    color: var(--text);
+    flex: 1;
+  }
+  .hint {
+    color: var(--faint);
+    font-size: 12px;
+    margin: 4px 0 0;
+  }
+</style>

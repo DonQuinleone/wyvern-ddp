@@ -1,0 +1,894 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import { api } from "../lib/api";
+  import { app } from "../lib/store.svelte";
+  import { msf, SPF, RATE } from "../lib/time";
+  import { trackColor } from "../lib/colors";
+  import type { Clip, FadeCurve } from "../lib/types";
+  import ContextMenu, { type MenuItem } from "./ContextMenu.svelte";
+
+  const RULER = 26;
+  const FLAGS = 24;
+  const TOP = RULER + FLAGS;
+  const EDGE = 6;
+
+  let host: HTMLDivElement;
+  let canvas: HTMLCanvasElement;
+  let width = $state(800);
+  let height = $state(300);
+  let waveVersion = $state(0);
+  const waves = new Map<string, Int8Array>();
+  const loading = new Set<string>();
+  let hover = $state<string>("");
+  let menu = $state<{ x: number; y: number; items: MenuItem[] } | null>(null);
+
+  const doc = $derived(app.doc);
+  // Lanes share the available height, so a single-lane disc gets a tall, readable waveform.
+  const LANE = $derived(Math.min(220, Math.max(104, Math.floor((height - RULER - FLAGS - 8) / Math.max(1, doc?.project.lanes.length ?? 1)))));
+
+  function waveKey(id: number) {
+    const s = doc?.project.sources.find((s) => s.id === id);
+    return s ? `${s.converted ?? s.path}|${s.channel_map}|${s.raw_offset ?? ""}` : "";
+  }
+
+  function ensureWave(id: number) {
+    const s = doc?.project.sources.find((s) => s.id === id);
+    if (!s) return;
+    const key = waveKey(id);
+    if (waves.has(key) || loading.has(key)) return;
+    loading.add(key);
+    api
+      .waveform($state.snapshot(s))
+      .then((buf) => {
+        waves.set(key, new Int8Array(buf));
+        waveVersion++;
+      })
+      .catch((e) => app.notify("error", `Waveform: ${e}`))
+      .finally(() => loading.delete(key));
+  }
+
+  const xOf = (s: number) => (s - doc!.view.start) / doc!.view.spp;
+  const sOf = (x: number) => doc!.view.start + x * doc!.view.spp;
+  const laneY = (i: number) => TOP + i * LANE;
+
+  function cssVar(name: string) {
+    return getComputedStyle(host).getPropertyValue(name).trim();
+  }
+
+  function fadeGain(curve: FadeCurve, t: number): number {
+    t = Math.min(1, Math.max(0, t));
+    switch (curve) {
+      case "linear":
+        return t;
+      case "equal-power":
+        return Math.sin((t * Math.PI) / 2);
+      case "exponential":
+        return t * t;
+      case "logarithmic":
+        return Math.sqrt(t);
+      case "s-curve":
+        return (1 - Math.cos(t * Math.PI)) / 2;
+    }
+  }
+
+  function clipGainAt(c: Clip, pos: number) {
+    const rel = pos - c.position;
+    let g = 10 ** (c.gain_db / 20);
+    if (c.fade_in.length > 0 && rel < c.fade_in.length) g *= fadeGain(c.fade_in.curve, rel / c.fade_in.length);
+    const fromEnd = c.length - rel;
+    if (c.fade_out.length > 0 && fromEnd < c.fade_out.length) g *= fadeGain(c.fade_out.curve, fromEnd / c.fade_out.length);
+    return g;
+  }
+
+  function tickStep(spp: number) {
+    const secPerPx = spp / RATE;
+    const steps = [1 / 75, 5 / 75, 15 / 75, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600];
+    return steps.find((s) => s / secPerPx >= 90) ?? 600;
+  }
+
+  function draw() {
+    if (!doc || !canvas) return;
+    const dpr = window.devicePixelRatio || 1;
+    if (canvas.width !== width * dpr || canvas.height !== height * dpr) {
+      canvas.width = width * dpr;
+      canvas.height = height * dpr;
+    }
+    const g = canvas.getContext("2d")!;
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const c = {
+      bg: cssVar("--bg"),
+      panel: cssVar("--panel"),
+      sunken: cssVar("--sunken"),
+      line: cssVar("--line"),
+      strong: cssVar("--line-strong"),
+      text: cssVar("--text"),
+      muted: cssVar("--muted"),
+      faint: cssVar("--faint"),
+      accent: cssVar("--accent"),
+      play: cssVar("--playhead"),
+      wave: cssVar("--wave"),
+      error: cssVar("--error"),
+    };
+    const p = doc.project;
+    const { spp } = doc.view;
+    g.clearRect(0, 0, width, height);
+    g.fillStyle = c.sunken;
+    g.fillRect(0, TOP, width, height - TOP);
+
+    // Track regions tinted behind the lanes, so the program structure reads at a glance.
+    p.tracks.forEach((t, i) => {
+      const a = xOf((t.pregap ?? t.start) * SPF);
+      const s = xOf(t.start * SPF);
+      const e = xOf(doc.trackEnd(i) * SPF);
+      if (e < 0 || a > width) return;
+      g.fillStyle = trackColor(i, 0.07);
+      g.fillRect(s, TOP, e - s, height - TOP);
+      if (t.pregap != null && s > a) {
+        g.fillStyle = trackColor(i, 0.03);
+        g.fillRect(a, TOP, s - a, height - TOP);
+      }
+    });
+    const endX = xOf(p.end * SPF);
+    if (endX < width) {
+      g.fillStyle = "rgba(0,0,0,0.18)";
+      g.fillRect(Math.max(0, endX), TOP, width - endX, height - TOP);
+    }
+
+    // Lane separators.
+    p.lanes.forEach((_, i) => {
+      g.fillStyle = c.line;
+      g.fillRect(0, laneY(i + 1) - 1, width, 1);
+    });
+
+    // Clips.
+    for (const clip of p.clips) {
+      const li = p.lanes.findIndex((l) => l.id === clip.lane);
+      if (li < 0) continue;
+      const x0 = xOf(clip.position);
+      const x1 = xOf(clip.position + clip.length);
+      if (x1 < 0 || x0 > width) continue;
+      const y = laneY(li) + 4;
+      const h = LANE - 9;
+      const selected = doc.selection.kind === "clips" && doc.selection.ids.includes(clip.id);
+      const muted = clip.muted || p.lanes[li].muted;
+      const ti = doc.trackAt(Math.floor(clip.position / SPF));
+      g.save();
+      g.beginPath();
+      g.roundRect(x0, y, Math.max(1, x1 - x0), h, 4);
+      g.fillStyle = ti >= 0 ? trackColor(ti, muted ? 0.06 : 0.16) : c.panel;
+      g.fill();
+      g.clip();
+      const key = waveKey(clip.source);
+      const w = waves.get(key);
+      if (!w) ensureWave(clip.source);
+      else {
+        g.fillStyle = muted ? c.faint : c.wave;
+        const half = (h - 18) / 2;
+        const mids = [y + 16 + half / 2, y + 16 + half * 1.5];
+        const blocks = w.length / 4;
+        const xa = Math.max(0, Math.floor(x0));
+        const xb = Math.min(width, Math.ceil(x1));
+        for (let x = xa; x < xb; x++) {
+          const t0 = sOf(x);
+          const src0 = clip.offset + (t0 - clip.position);
+          const b0 = Math.max(0, Math.floor(src0 / 256));
+          const b1 = Math.min(blocks, Math.max(b0 + 1, Math.floor((src0 + spp) / 256)));
+          if (b0 >= blocks) break;
+          const gain = clipGainAt(clip, t0);
+          for (let ch = 0; ch < 2; ch++) {
+            let lo = 127,
+              hi = -128;
+            for (let b = b0; b < b1; b++) {
+              lo = Math.min(lo, w[b * 4 + ch * 2]);
+              hi = Math.max(hi, w[b * 4 + ch * 2 + 1]);
+            }
+            const top = Math.max(-1, Math.min(1, (hi / 127) * gain));
+            const bot = Math.max(-1, Math.min(1, (lo / 127) * gain));
+            const yy = mids[ch];
+            g.fillRect(x, yy - (top * half) / 2, 1, Math.max(1, ((top - bot) * half) / 2));
+          }
+        }
+      }
+      // Fade curves.
+      g.strokeStyle = c.text;
+      g.globalAlpha = 0.55;
+      g.lineWidth = 1;
+      for (const [fade, isIn] of [
+        [clip.fade_in, true],
+        [clip.fade_out, false],
+      ] as const) {
+        if (fade.length <= 0) continue;
+        g.beginPath();
+        const n = 32;
+        for (let k = 0; k <= n; k++) {
+          const t = k / n;
+          const pos = isIn ? clip.position + t * fade.length : clip.position + clip.length - fade.length + t * fade.length;
+          const gv = fadeGain(fade.curve, isIn ? t : 1 - t);
+          const yy = y + 16 + (h - 18) * (1 - gv);
+          if (k === 0) g.moveTo(xOf(pos), yy);
+          else g.lineTo(xOf(pos), yy);
+        }
+        g.stroke();
+      }
+      g.globalAlpha = 1;
+      g.restore();
+      // Clip header.
+      g.fillStyle = muted ? c.faint : c.text;
+      g.font = "500 11px 'IBM Plex Sans'";
+      const label = `${clip.name}${clip.gain_db ? `  ${clip.gain_db > 0 ? "+" : ""}${clip.gain_db.toFixed(1)} dB` : ""}${clip.muted ? "  muted" : ""}`;
+      g.save();
+      g.beginPath();
+      g.rect(x0, y, x1 - x0, 16);
+      g.clip();
+      g.fillText(label, Math.max(x0, 0) + 7, y + 12);
+      g.restore();
+      g.strokeStyle = selected ? c.accent : c.strong;
+      g.lineWidth = selected ? 2 : 1;
+      g.beginPath();
+      g.roundRect(x0 + 0.5, y + 0.5, Math.max(1, x1 - x0 - 1), h - 1, 4);
+      g.stroke();
+      // Fade handles.
+      if (selected) {
+        g.fillStyle = c.accent;
+        for (const hx of [x0 + xOfLen(clip.fade_in.length), x1 - xOfLen(clip.fade_out.length)]) {
+          g.beginPath();
+          g.arc(hx, y + 16, 4, 0, Math.PI * 2);
+          g.fill();
+        }
+      }
+    }
+
+    // Loop range.
+    if (doc.loop) {
+      const a = xOf(doc.loop[0]);
+      const b = xOf(doc.loop[1]);
+      g.fillStyle = doc.cycle ? "rgba(143,156,255,0.10)" : "rgba(143,156,255,0.05)";
+      g.fillRect(a, TOP, b - a, height - TOP);
+    }
+
+    // Ruler.
+    g.fillStyle = c.panel;
+    g.fillRect(0, 0, width, TOP);
+    if (doc.loop) {
+      g.fillStyle = doc.cycle ? c.accent : c.strong;
+      g.globalAlpha = doc.cycle ? 0.5 : 0.6;
+      g.fillRect(xOf(doc.loop[0]), 2, xOf(doc.loop[1]) - xOf(doc.loop[0]), 6);
+      g.globalAlpha = 1;
+    }
+    const step = tickStep(spp);
+    const stepS = step * RATE;
+    const first = Math.floor(sOf(0) / stepS) * stepS;
+    g.font = "11px 'IBM Plex Mono'";
+    for (let s = first; s < sOf(width); s += stepS) {
+      const x = Math.round(xOf(s)) + 0.5;
+      g.fillStyle = c.strong;
+      g.fillRect(x, RULER - 9, 1, 9);
+      for (let k = 1; k < 4; k++) g.fillRect(Math.round(xOf(s + (stepS * k) / 4)), RULER - 4, 1, 4);
+      g.fillStyle = c.muted;
+      const f = Math.round(s / SPF);
+      const label = step < 1 ? msf(f) : msf(f).slice(0, 5);
+      g.fillText(label, x + 4, 14);
+    }
+    g.fillStyle = c.line;
+    g.fillRect(0, RULER - 0.5, width, 1);
+    g.fillRect(0, TOP - 1, width, 1);
+
+    // Markers.
+    g.font = "600 11px 'IBM Plex Sans'";
+    p.tracks.forEach((t, i) => {
+      const col = trackColor(i, 1);
+      const selected = doc.selection.kind === "track" && doc.selection.index === i;
+      if (t.pregap != null && t.pregap !== t.start) {
+        const x = Math.round(xOf(t.pregap * SPF)) + 0.5;
+        g.strokeStyle = col;
+        g.setLineDash([3, 3]);
+        g.beginPath();
+        g.moveTo(x, RULER + 4);
+        g.lineTo(x, height);
+        g.stroke();
+        g.setLineDash([]);
+        g.fillStyle = col;
+        g.beginPath();
+        g.moveTo(x, RULER + 4);
+        g.lineTo(x + 6, RULER + 4);
+        g.lineTo(x, RULER + 12);
+        g.fill();
+      }
+      const x = Math.round(xOf(t.start * SPF)) + 0.5;
+      g.fillStyle = col;
+      g.fillRect(x - 0.5, RULER + 2, selected ? 2 : 1.5, height - RULER - 2);
+      const label = String(i + 1);
+      const w = g.measureText(label).width + 12;
+      g.beginPath();
+      g.roundRect(x, RULER + 3, w, FLAGS - 6, [0, 4, 4, 0]);
+      g.fill();
+      g.fillStyle = "#11131a";
+      g.fillText(label, x + 6, RULER + 16);
+      if (selected) {
+        g.strokeStyle = c.text;
+        g.lineWidth = 1;
+        g.stroke();
+      }
+      t.indexes.forEach((ix, k) => {
+        const xi = Math.round(xOf(ix * SPF)) + 0.5;
+        g.fillStyle = col;
+        g.globalAlpha = 0.8;
+        g.fillRect(xi, RULER + 12, 1, height - RULER - 12);
+        g.globalAlpha = 1;
+        g.font = "10px 'IBM Plex Mono'";
+        g.fillText(String(k + 2).padStart(2, "0"), xi + 3, RULER + 20);
+        g.font = "600 11px 'IBM Plex Sans'";
+      });
+    });
+    // End of disc.
+    g.fillStyle = c.error;
+    g.fillRect(endX - 1, RULER + 2, 2, height - RULER);
+    g.beginPath();
+    g.roundRect(endX - 30, RULER + 3, 30, FLAGS - 6, [4, 0, 0, 4]);
+    g.fill();
+    g.fillStyle = "#11131a";
+    g.fillText("End", endX - 26, RULER + 16);
+
+    // Playhead.
+    const px = Math.round(xOf(doc.playhead)) + 0.5;
+    g.fillStyle = c.play;
+    g.fillRect(px - 0.75, 0, 1.5, height);
+    g.beginPath();
+    g.moveTo(px - 5, 0);
+    g.lineTo(px + 5, 0);
+    g.lineTo(px, 7);
+    g.fill();
+  }
+
+  const xOfLen = (len: number) => len / doc!.view.spp;
+
+  let frame = 0;
+  function schedule() {
+    if (frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      draw();
+    });
+  }
+
+  $effect(() => {
+    // Redraw on any change to what is drawn.
+    void JSON.stringify(doc?.project);
+    void doc?.view.start;
+    void doc?.view.spp;
+    void doc?.playhead;
+    void doc?.selection;
+    void doc?.loop;
+    void doc?.cycle;
+    void waveVersion;
+    void width;
+    void height;
+    void app.theme;
+    schedule();
+  });
+
+  // Keep the playhead in view while playing.
+  $effect(() => {
+    if (!doc || !app.playing || !app.settings.followPlayhead) return;
+    const x = xOf(doc.playhead);
+    if (x > width * 0.92 || x < 0) doc.view.start = Math.max(0, doc.playhead - width * 0.1 * doc.view.spp);
+  });
+
+  onMount(() => {
+    const ro = new ResizeObserver(() => {
+      width = host.clientWidth;
+      height = host.clientHeight;
+    });
+    ro.observe(host);
+    return () => ro.disconnect();
+  });
+
+  export function zoom(factor: number, anchorX = width / 2) {
+    if (!doc) return;
+    const at = sOf(anchorX);
+    const spp = Math.min(65536, Math.max(4, doc.view.spp * factor));
+    doc.view.spp = spp;
+    doc.view.start = Math.max(0, at - anchorX * spp);
+  }
+
+  export function zoomFit() {
+    if (!doc) return;
+    const total = Math.max(doc.project.end * SPF, doc.project.clips.reduce((m, c) => Math.max(m, c.position + c.length), 0), RATE * 30);
+    doc.view.spp = Math.max(4, (total * 1.03) / Math.max(200, width));
+    doc.view.start = 0;
+  }
+
+  // Interaction.
+
+  type Hit =
+    | { kind: "clip"; clip: Clip; part: "body" | "left" | "right" | "fade-in" | "fade-out" }
+    | { kind: "start" | "pregap"; track: number }
+    | { kind: "index"; track: number; index: number }
+    | { kind: "end" }
+    | { kind: "ruler" }
+    | { kind: "flags" }
+    | { kind: "lane"; lane: number };
+
+  function hitTest(x: number, y: number): Hit {
+    const p = doc!.project;
+    if (y < RULER) return { kind: "ruler" };
+    const near = (frames: number) => Math.abs(xOf(frames * SPF) - x) <= 5;
+    if (Math.abs(xOf(p.end * SPF) - x) <= 5 && y < TOP + 6) return { kind: "end" };
+    for (let i = p.tracks.length - 1; i >= 0; i--) {
+      const t = p.tracks[i];
+      if (y < TOP + 6) {
+        if (x >= xOf(t.start * SPF) - 3 && x <= xOf(t.start * SPF) + 22) return { kind: "start", track: i };
+        if (t.pregap != null && near(t.pregap)) return { kind: "pregap", track: i };
+      }
+      for (let k = 0; k < t.indexes.length; k++) if (near(t.indexes[k]) && y < TOP + 6) return { kind: "index", track: i, index: k };
+    }
+    if (y < TOP) return { kind: "flags" };
+    const li = Math.floor((y - TOP) / LANE);
+    const lane = p.lanes[li];
+    if (!lane) return { kind: "lane", lane: -1 };
+    for (let k = p.clips.length - 1; k >= 0; k--) {
+      const c = p.clips[k];
+      if (c.lane !== lane.id) continue;
+      const x0 = xOf(c.position);
+      const x1 = xOf(c.position + c.length);
+      if (x < x0 - 1 || x > x1 + 1) continue;
+      const selected = doc!.selection.kind === "clips" && doc!.selection.ids.includes(c.id);
+      const yTop = laneY(li) + 4;
+      if (selected && Math.abs(y - (yTop + 16)) <= 7) {
+        if (Math.abs(x - (x0 + xOfLen(c.fade_in.length))) <= 7) return { kind: "clip", clip: c, part: "fade-in" };
+        if (Math.abs(x - (x1 - xOfLen(c.fade_out.length))) <= 7) return { kind: "clip", clip: c, part: "fade-out" };
+      }
+      if (x - x0 <= EDGE) return { kind: "clip", clip: c, part: "left" };
+      if (x1 - x <= EDGE) return { kind: "clip", clip: c, part: "right" };
+      return { kind: "clip", clip: c, part: "body" };
+    }
+    return { kind: "lane", lane: li };
+  }
+
+  function cursorFor(h: Hit): string {
+    switch (h.kind) {
+      case "clip":
+        return h.part === "body" ? "grab" : "ew-resize";
+      case "start":
+      case "pregap":
+      case "index":
+      case "end":
+        return "ew-resize";
+      case "ruler":
+        return "text";
+      default:
+        return "default";
+    }
+  }
+
+  /** Snaps a timeline sample position to frames and, optionally, nearby edges. */
+  function snap(s: number, exclude?: number): number {
+    const p = doc!.project;
+    if (app.settings.snapToEdges) {
+      const tol = 8 * doc!.view.spp;
+      const cands: number[] = [doc!.playhead];
+      for (const c of p.clips) if (c.id !== exclude) cands.push(c.position, c.position + c.length);
+      for (const m of doc!.markers()) cands.push(m * SPF);
+      let best = s;
+      let bd = tol;
+      for (const c of cands) {
+        if (Math.abs(c - s) < bd) {
+          bd = Math.abs(c - s);
+          best = c;
+        }
+      }
+      if (best !== s) return best;
+    }
+    return app.settings.snapToFrames ? Math.round(s / SPF) * SPF : Math.round(s);
+  }
+
+  let drag: {
+    hit: Hit;
+    x0: number;
+    y0: number;
+    s0: number;
+    moved: boolean;
+    orig: string;
+    alt: boolean;
+  } | null = null;
+
+  function local(e: PointerEvent | MouseEvent) {
+    const r = canvas.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  }
+
+  function onDown(e: PointerEvent) {
+    if (!doc || e.button !== 0) return;
+    menu = null;
+    host.focus();
+    const { x, y } = local(e);
+    const hit = hitTest(x, y);
+    canvas.setPointerCapture(e.pointerId);
+    drag = { hit, x0: x, y0: y, s0: sOf(x), moved: false, orig: JSON.stringify(doc.snapshot), alt: e.altKey };
+    if (hit.kind === "clip") {
+      const ids = doc.selection.kind === "clips" ? doc.selection.ids : [];
+      if (e.shiftKey || e.metaKey) {
+        doc.selection = { kind: "clips", ids: ids.includes(hit.clip.id) ? ids.filter((i) => i !== hit.clip.id) : [...ids, hit.clip.id] };
+      } else if (!ids.includes(hit.clip.id)) {
+        doc.selection = { kind: "clips", ids: [hit.clip.id] };
+      }
+    } else if (hit.kind === "start" || hit.kind === "pregap" || hit.kind === "index") {
+      doc.selection = { kind: "track", index: hit.track };
+      doc.rows = [hit.track];
+    } else if (hit.kind === "ruler") {
+      app.seek(snap(sOf(x)));
+    } else if (hit.kind === "lane" || hit.kind === "flags") {
+      doc.selection = { kind: "none" };
+      app.seek(snap(sOf(x)));
+    }
+  }
+
+  function onMove(e: PointerEvent) {
+    if (!doc) return;
+    const { x, y } = local(e);
+    if (!drag) {
+      hover = cursorFor(hitTest(x, y));
+      return;
+    }
+    if (!drag.moved && Math.abs(x - drag.x0) < 3 && Math.abs(y - drag.y0) < 3) return;
+    if (!drag.moved) {
+      // One undo step per drag: record the state from before it started.
+      doc.undoStack.push({ label: "Edit timeline", json: drag.orig });
+      doc.redoStack = [];
+      drag.moved = true;
+    }
+    const p = doc.project;
+    const orig = JSON.parse(drag.orig) as typeof p;
+    const ds = sOf(x) - drag.s0;
+    const h = drag.hit;
+    const toFrame = (s: number) => Math.round(s / SPF);
+    switch (h.kind) {
+      case "ruler": {
+        const a = snap(Math.min(drag.s0, sOf(x)));
+        const b = snap(Math.max(drag.s0, sOf(x)));
+        doc.loop = b > a ? [a, b] : null;
+        break;
+      }
+      case "clip": {
+        const ids = doc.selection.kind === "clips" ? doc.selection.ids : [h.clip.id];
+        const o = orig.clips.find((c) => c.id === h.clip.id)!;
+        const c = p.clips.find((c) => c.id === h.clip.id)!;
+        const src = p.sources.find((s) => s.id === c.source)!;
+        if (h.part === "body") {
+          const target = snap(o.position + ds, c.id);
+          const delta = Math.max(-Math.min(...ids.map((id) => orig.clips.find((k) => k.id === id)!.position)), target - o.position);
+          const li = Math.max(0, Math.min(p.lanes.length - 1, Math.floor((y - TOP) / LANE)));
+          for (const id of ids) {
+            const oc = orig.clips.find((k) => k.id === id)!;
+            const cc = p.clips.find((k) => k.id === id)!;
+            cc.position = oc.position + delta;
+            if (ids.length === 1) cc.lane = p.lanes[li].id;
+          }
+          if (app.settings.ripple) {
+            const end = o.position + o.length;
+            for (const oc of orig.clips) {
+              if (ids.includes(oc.id) || oc.position < end) continue;
+              p.clips.find((k) => k.id === oc.id)!.position = oc.position + delta;
+            }
+          }
+        } else if (h.part === "left") {
+          const minPos = o.position - o.offset;
+          const pos = Math.max(minPos, Math.min(o.position + o.length - SPF, snap(o.position + ds, c.id)));
+          c.offset = o.offset + (pos - o.position);
+          c.length = o.length - (pos - o.position);
+          c.position = pos;
+        } else if (h.part === "right") {
+          const maxEnd = o.position + (src.length - o.offset);
+          const end = Math.min(maxEnd, Math.max(o.position + SPF, snap(o.position + o.length + ds, c.id)));
+          c.length = end - o.position;
+          if (app.settings.ripple) {
+            const d = end - (o.position + o.length);
+            for (const oc of orig.clips) if (oc.id !== c.id && oc.position >= o.position + o.length) p.clips.find((k) => k.id === oc.id)!.position = oc.position + d;
+          }
+        } else if (h.part === "fade-in") {
+          c.fade_in.length = Math.max(0, Math.min(c.length - c.fade_out.length, Math.round(o.fade_in.length + ds)));
+        } else {
+          c.fade_out.length = Math.max(0, Math.min(c.length - c.fade_in.length, Math.round(o.fade_out.length - ds)));
+        }
+        break;
+      }
+      case "start": {
+        const t = p.tracks[h.track];
+        const ot = orig.tracks[h.track];
+        const prevEnd = h.track > 0 ? Math.max(orig.tracks[h.track - 1].start, ...orig.tracks[h.track - 1].indexes) + 1 : 0;
+        const next = h.track + 1 < p.tracks.length ? (orig.tracks[h.track + 1].pregap ?? orig.tracks[h.track + 1].start) - 1 : orig.end - 1;
+        const firstIdx = ot.indexes.length ? ot.indexes[0] - 1 : next;
+        const pause = ot.pregap != null ? ot.start - ot.pregap : 0;
+        // The pause travels with its track unless Alt is held.
+        const moveTogether = !drag.alt && ot.pregap != null && h.track > 0;
+        const lo = moveTogether ? prevEnd + pause : Math.max(prevEnd, ot.pregap ?? 0);
+        const f = Math.max(lo, Math.min(firstIdx, toFrame(snap(ot.start * SPF + ds))));
+        t.start = f;
+        if (moveTogether) t.pregap = f - pause;
+        break;
+      }
+      case "pregap": {
+        const t = p.tracks[h.track];
+        const ot = orig.tracks[h.track];
+        const prevEnd = h.track > 0 ? Math.max(orig.tracks[h.track - 1].start, ...orig.tracks[h.track - 1].indexes) + 1 : 0;
+        t.pregap = Math.max(prevEnd, Math.min(ot.start, toFrame(snap(ot.pregap! * SPF + ds))));
+        break;
+      }
+      case "index": {
+        const t = p.tracks[h.track];
+        const ot = orig.tracks[h.track];
+        const lo = h.index > 0 ? ot.indexes[h.index - 1] + 1 : ot.start + 1;
+        const hi = h.index + 1 < ot.indexes.length ? ot.indexes[h.index + 1] - 1 : doc.trackEnd(h.track) - 1;
+        t.indexes[h.index] = Math.max(lo, Math.min(hi, toFrame(snap(ot.indexes[h.index] * SPF + ds))));
+        break;
+      }
+      case "end": {
+        const last = orig.tracks.at(-1);
+        const lo = last ? Math.max(last.start, ...last.indexes) + 1 : 0;
+        p.end = Math.max(lo, toFrame(snap(orig.end * SPF + ds)));
+        break;
+      }
+      case "lane":
+      case "flags":
+        app.seek(snap(sOf(x)));
+        break;
+    }
+    if (h.kind !== "ruler" && h.kind !== "lane" && h.kind !== "flags") doc.changed();
+  }
+
+  function onUp(e: PointerEvent) {
+    if (!doc || !drag) return;
+    canvas.releasePointerCapture(e.pointerId);
+    if (drag.moved && drag.hit.kind !== "ruler" && drag.hit.kind !== "lane" && drag.hit.kind !== "flags") {
+      doc.canUndo = true;
+      doc.project.tracks.sort((a, b) => a.start - b.start);
+    } else if (drag.moved) {
+      // Ruler and seek drags are not edits.
+    } else if (drag.hit.kind === "clip" && !e.shiftKey && !e.metaKey) {
+      doc.selection = { kind: "clips", ids: [drag.hit.clip.id] };
+      app.seek(snap(drag.s0));
+    }
+    drag = null;
+  }
+
+  function onWheel(e: WheelEvent) {
+    if (!doc) return;
+    e.preventDefault();
+    if (e.ctrlKey || e.metaKey) {
+      zoom(Math.exp(e.deltaY * 0.01), local(e).x);
+      return;
+    }
+    const dx = e.shiftKey ? e.deltaY : e.deltaX;
+    doc.view.start = Math.max(0, doc.view.start + dx * doc.view.spp);
+  }
+
+  function onDouble(e: MouseEvent) {
+    if (!doc) return;
+    const { x, y } = local(e);
+    const h = hitTest(x, y);
+    if (h.kind === "flags" || h.kind === "ruler") addTrackAt(Math.round(snap(sOf(x)) / SPF));
+    if (h.kind === "clip") {
+      doc.selection = { kind: "clips", ids: [h.clip.id] };
+    }
+  }
+
+  export function addTrackAt(frame: number) {
+    if (!doc) return;
+    const p = doc.project;
+    if (p.tracks.some((t) => t.start === frame || t.pregap === frame)) return;
+    doc.edit("Add track", (p) => {
+      const id = p.next_id++;
+      const first = p.tracks.length === 0 || frame < p.tracks[0].start;
+      p.tracks.push({
+        id,
+        pregap: first ? 0 : null,
+        start: first ? Math.max(150, frame) : frame,
+        indexes: [],
+        text: { title: "", performer: "", songwriter: "", composer: "", arranger: "", message: "" },
+        isrc: "",
+        copy_permitted: false,
+        pre_emphasis: false,
+      });
+      p.tracks.sort((a, b) => a.start - b.start);
+      // Subindexes past the new track's start now belong to it.
+      for (let i = 0; i + 1 < p.tracks.length; i++) {
+        const nextStart = p.tracks[i + 1].pregap ?? p.tracks[i + 1].start;
+        const moved = p.tracks[i].indexes.filter((ix) => ix >= nextStart);
+        p.tracks[i].indexes = p.tracks[i].indexes.filter((ix) => ix < nextStart);
+        p.tracks[i + 1].indexes = [...moved.filter((ix) => ix > p.tracks[i + 1].start), ...p.tracks[i + 1].indexes].sort((a, b) => a - b);
+      }
+      if (p.end <= frame) p.end = frame + 300;
+    });
+    doc.selection = { kind: "track", index: doc.project.tracks.findIndex((t) => t.start === Math.max(frame, 0) || t.start === Math.max(150, frame)) };
+  }
+
+  function onContext(e: MouseEvent) {
+    if (!doc) return;
+    e.preventDefault();
+    const { x, y } = local(e);
+    const h = hitTest(x, y);
+    const at = Math.round(snap(sOf(x)) / SPF);
+    const d = doc;
+    let items: MenuItem[] = [];
+    if (h.kind === "start" || h.kind === "pregap") {
+      const i = h.track;
+      const t = d.project.tracks[i];
+      items = [
+        { label: `Play from track ${i + 1}`, action: () => app.play(t.start * SPF) },
+        { label: "Preview transition", disabled: i === 0, action: () => app.previewTransition(i) },
+        { sep: true },
+        t.pregap != null && i > 0
+          ? { label: "Remove pause", action: () => d.edit("Remove pause", (p) => (p.tracks[i].pregap = null)) }
+          : { label: "Add 2-second pause", disabled: i === 0, action: () => d.edit("Add pause", (p) => (p.tracks[i].pregap = Math.max(0, p.tracks[i].start - 150))) },
+        { label: "Delete track marker", disabled: d.project.tracks.length === 1 && false, action: () => deleteTrack(i) },
+      ];
+    } else if (h.kind === "index") {
+      items = [{ label: "Delete index", action: () => d.edit("Delete index", (p) => p.tracks[h.track].indexes.splice(h.index, 1)) }];
+    } else if (h.kind === "clip") {
+      const c = h.clip;
+      items = [
+        { label: "Split at playhead", disabled: !(d.playhead > c.position && d.playhead < c.position + c.length), action: () => splitAt([d.playhead]) },
+        { label: c.muted ? "Unmute clip" : "Mute clip", action: () => d.edit("Mute clip", (p) => (p.clips.find((k) => k.id === c.id)!.muted = !c.muted)) },
+        { label: "Normalise…", action: () => (app.dialog = "normalize") },
+        { sep: true },
+        { label: "Delete clip", action: () => deleteClips([c.id]) },
+      ];
+    } else {
+      items = [
+        { label: "Add track here", action: () => addTrackAt(at) },
+        { label: "Add index here", disabled: d.trackAt(at) < 0, action: () => addIndexAt(at) },
+        { label: "Move end of disc here", action: () => d.edit("Move end", (p) => (p.end = Math.max(at, 1))) },
+        { sep: true },
+        { label: "Add lane", action: () => d.edit("Add lane", (p) => p.lanes.push({ id: p.next_id++, name: String(p.lanes.length + 1), muted: false })) },
+      ];
+    }
+    menu = { x: e.clientX, y: e.clientY, items };
+  }
+
+  export function addIndexAt(frame: number) {
+    if (!doc) return;
+    const i = doc.trackAt(frame);
+    if (i < 0) return;
+    const t = doc.project.tracks[i];
+    if (frame <= t.start || t.indexes.includes(frame) || t.indexes.length >= 98) return;
+    doc.edit("Add index", (p) => {
+      p.tracks[i].indexes.push(frame);
+      p.tracks[i].indexes.sort((a, b) => a - b);
+    });
+  }
+
+  export function deleteTrack(i: number) {
+    if (!doc) return;
+    doc.edit("Delete track", (p) => {
+      const [gone] = p.tracks.splice(i, 1);
+      if (i > 0) p.tracks[i - 1].indexes.push(gone.start, ...gone.indexes);
+      if (i === 0 && p.tracks[0]) p.tracks[0].pregap = 0;
+    });
+    doc.selection = { kind: "none" };
+  }
+
+  export function deleteClips(ids: number[]) {
+    if (!doc) return;
+    doc.edit("Delete clip", (p) => {
+      p.clips = p.clips.filter((c) => !ids.includes(c.id));
+      p.sources = p.sources.filter((s) => p.clips.some((c) => c.source === s.id));
+    });
+    doc.selection = { kind: "none" };
+  }
+
+  /** Splits every clip under the given sample positions. */
+  export function splitAt(positions: number[]) {
+    if (!doc) return;
+    const cuts = positions.map((s) => Math.round(s / SPF) * SPF);
+    const hit = doc.project.clips.some((c) => cuts.some((s) => s > c.position && s < c.position + c.length));
+    if (!hit) return;
+    doc.edit("Split", (p) => {
+      for (const s of cuts) {
+        for (const c of [...p.clips]) {
+          if (s <= c.position || s >= c.position + c.length) continue;
+          const left = s - c.position;
+          const right: Clip = $state.snapshot(c) as Clip;
+          right.id = p.next_id++;
+          right.position = s;
+          right.offset = c.offset + left;
+          right.length = c.length - left;
+          right.fade_in = { length: 0, curve: c.fade_in.curve };
+          c.length = left;
+          c.fade_out = { length: 0, curve: c.fade_out.curve };
+          p.clips.push(right);
+        }
+      }
+    });
+  }
+</script>
+
+<div
+  class="timeline"
+  bind:this={host}
+  tabindex="-1"
+  role="application"
+  aria-label="Timeline"
+  style:cursor={hover}
+>
+  <canvas
+    bind:this={canvas}
+    style:width="{width}px"
+    style:height="{height}px"
+    onpointerdown={onDown}
+    onpointermove={onMove}
+    onpointerup={onUp}
+    onpointercancel={onUp}
+    onwheel={onWheel}
+    ondblclick={onDouble}
+    oncontextmenu={onContext}
+  ></canvas>
+  {#if doc}
+    {#each doc.project.lanes as lane, i (lane.id)}
+      <button
+        class="lane-mute"
+        class:on={lane.muted}
+        style:top="{TOP + i * LANE + 8}px"
+        title={lane.muted ? "Unmute lane" : "Mute lane"}
+        onclick={() => doc.edit("Mute lane", (p) => (p.lanes[i].muted = !p.lanes[i].muted))}>M</button
+      >
+    {/each}
+    {#if doc.project.clips.length === 0}
+      <div class="empty">
+        <p>Drop audio files here or choose <strong>Add audio files</strong> to start a disc.</p>
+        <p class="hint">WAV, AIFF, FLAC, MP3 and Ogg at any sample rate. Wyvern converts to 44.1 kHz for the CD.</p>
+      </div>
+    {/if}
+  {/if}
+  {#if menu}
+    <ContextMenu {...menu} onclose={() => (menu = null)} />
+  {/if}
+</div>
+
+<style>
+  .timeline {
+    position: relative;
+    overflow: hidden;
+    height: 100%;
+    outline: none;
+  }
+  canvas {
+    display: block;
+  }
+  .lane-mute {
+    position: absolute;
+    right: 8px;
+    width: 22px;
+    min-height: 20px;
+    height: 20px;
+    padding: 0;
+    font-size: 10px;
+    font-weight: 600;
+    opacity: 0.7;
+  }
+  .lane-mute.on {
+    background: var(--warn);
+    color: #11131a;
+    opacity: 1;
+  }
+  .empty {
+    position: absolute;
+    inset: 50px 0 0 0;
+    display: grid;
+    place-content: center;
+    text-align: center;
+    pointer-events: none;
+    color: var(--muted);
+  }
+  .empty p {
+    margin: 4px 0;
+    font-size: 14px;
+  }
+  .empty strong {
+    color: var(--text);
+    font-weight: 600;
+  }
+  .empty .hint {
+    font-size: 12px;
+    color: var(--faint);
+  }
+</style>

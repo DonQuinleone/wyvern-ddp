@@ -12,6 +12,13 @@ thiserror.workspace = true
 md-5 = "0.10"
 symphonia = { version = "0.5", default-features = false, features = ["wav", "aiff", "flac", "mp3", "ogg", "vorbis", "pcm"] }
 rubato = "0.16"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+flacenc = { version = "0.5", default-features = false }
+id3 = "1.17"
+miniz_oxide = "0.8"
+pdf-writer = "0.15"
+png = "0.18"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
 tempfile = "3"

@@ -291,6 +291,13 @@ impl Project {
             if s.path.is_relative() {
                 s.path = base.join(&s.path);
             }
+            // A conversion cache from another machine or a cleared cache is rebuilt on demand.
+            if s.converted.as_ref().is_some_and(|c| !c.exists()) {
+                s.converted = None;
+            }
+        }
+        if let Some(c) = p.album.cover.as_mut().filter(|c| c.is_relative()) {
+            *c = base.join(&*c);
         }
         Ok(p)
     }
@@ -303,6 +310,11 @@ impl Project {
                 if let Ok(rel) = s.path.strip_prefix(base) {
                     s.path = rel.to_path_buf();
                 }
+            }
+            if let Some(c) = p.album.cover.as_mut()
+                && let Ok(rel) = c.strip_prefix(base)
+            {
+                *c = rel.to_path_buf();
             }
         }
         let json = serde_json::to_string_pretty(&p)?;

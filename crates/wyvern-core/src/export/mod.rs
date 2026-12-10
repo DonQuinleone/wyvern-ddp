@@ -1,3 +1,10 @@
+pub mod audio;
+pub mod backup;
+pub mod csv;
+mod image;
+pub mod pqsheet;
+pub mod zip;
+
 use std::path::Path;
 
 use crate::audio::mix::ProjectSource;
