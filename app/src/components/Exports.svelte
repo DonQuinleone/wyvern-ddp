@@ -2,8 +2,9 @@
   import { open, save } from "@tauri-apps/plugin-dialog";
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
   import { onMount } from "svelte";
-  import { exportsApi, defaultAudioExport, type AudioExportOptions } from "../lib/exports";
+  import { exportsApi, defaultAudioExport, exportRate, isLossy, type AudioExportOptions } from "../lib/exports";
   import { app, importOptions } from "../lib/store.svelte";
+  import { khz, PROJECT_RATES } from "../lib/types";
   import Dialog from "./Dialog.svelte";
 
   let { mode, onopened }: { mode: string; onopened: () => void } = $props();
@@ -12,7 +13,10 @@
   let opts = $state<AudioExportOptions>({ ...defaultAudioExport(), ...(saved ? JSON.parse(saved) : {}) });
   let preview = $state("");
   let busy = $state(false);
-  const RATES = [44100, 48000, 88200, 96000, 176400, 192000];
+  const MP3_BITRATES = [64, 96, 112, 128, 160, 192, 224, 256, 320];
+  const lossy = $derived(isLossy(opts.format));
+  const projectRate = $derived(doc.project.settings.sample_rate);
+  const rates = $derived(lossy ? [44100, 48000] : PROJECT_RATES);
   const base = $derived((doc.project.album.text.title || doc.name).replace(/[\\/:*?"<>|]+/g, "-"));
 
   const titles: Record<string, string> = {
@@ -27,13 +31,22 @@
   };
   const audioModes = ["export-tracks", "export-disc", "export-cue"];
 
+  /** The options as sent: the project rate filled in. */
+  function resolved(): AudioExportOptions {
+    const o = $state.snapshot(opts) as AudioExportOptions;
+    return { ...o, sample_rate: exportRate(o, projectRate) };
+  }
+
   $effect(() => {
     localStorage.setItem("audio-export", JSON.stringify(opts));
     if (mode === "export-tracks" && doc.project.tracks.length)
-      exportsApi.filename(doc.snapshot, 0, $state.snapshot(opts)).then((n) => (preview = n)).catch(() => (preview = ""));
+      exportsApi.filename(doc.snapshot, 0, resolved()).then((n) => (preview = n)).catch(() => (preview = ""));
   });
 
   $effect(() => {
+    // A cue sheet describes one burnable file, so it is never lossy.
+    if (mode === "export-cue" && lossy) opts.format = "wav";
+    if (opts.sample_rate && !rates.includes(opts.sample_rate)) opts.sample_rate = 0;
     if (opts.format === "flac" && opts.bit_depth === 32) opts.bit_depth = 24;
     if (opts.bit_depth === 32) opts.dither = false;
   });
@@ -51,7 +64,7 @@
   async function run() {
     busy = true;
     const p = doc.snapshot;
-    const o = $state.snapshot(opts) as AudioExportOptions;
+    const o = resolved();
     const ext = o.format === "aiff" ? "aif" : o.format;
     try {
       if (mode === "export-tracks") {
@@ -121,8 +134,8 @@
     const frames: number[] = [];
     for (const c of doc.project.clips) {
       const s = doc.project.sources.find((s) => s.id === c.source)!;
-      if (!/\.(wav|wave)$/i.test(s.path)) continue;
-      const marks = await exportsApi.wavMarkers(s.path).catch(() => []);
+      if (!/\.(wav|wave|aif|aiff|aifc)$/i.test(s.path)) continue;
+      const marks = await exportsApi.fileMarkers(s.path).catch(() => []);
       for (const [at] of marks) {
         const pos = Math.round((at * 44100) / s.info.sample_rate);
         if (pos < c.offset || pos >= c.offset + c.length) continue;
@@ -131,7 +144,7 @@
     }
     const fresh = frames.filter((f) => !doc.project.tracks.some((t) => Math.abs(t.start - f) < 75));
     if (!fresh.length) {
-      app.notify("info", "None of the WAV files in this project hold markers.");
+      app.notify("info", "None of the WAV or AIFF files in this project hold markers.");
       app.dialog = null;
       return;
     }
@@ -165,22 +178,63 @@
             <option value="wav">WAV</option>
             <option value="aiff">AIFF</option>
             <option value="flac">FLAC</option>
+            {#if mode !== "export-cue"}
+              <option value="mp3">MP3</option>
+              <option value="ogg">Ogg Vorbis</option>
+            {/if}
           </select>
         </label>
         <label>Sample rate
           <select bind:value={opts.sample_rate}>
-            {#each RATES as r (r)}<option value={r}>{r / 1000} kHz</option>{/each}
+            <option value={0}>Project rate ({khz(exportRate({ ...opts, sample_rate: 0 }, projectRate))})</option>
+            {#each rates as r (r)}<option value={r}>{khz(r)}</option>{/each}
           </select>
         </label>
-        <label>Bit depth
-          <select bind:value={opts.bit_depth}>
-            <option value={16}>16-bit</option>
-            <option value={24}>24-bit</option>
-            {#if opts.format !== "flac"}<option value={32}>32-bit float</option>{/if}
-          </select>
-        </label>
+        {#if opts.format === "mp3"}
+          <label>Bitrate
+            <select bind:value={opts.mp3_vbr}>
+              <option value={true}>Variable (VBR)</option>
+              <option value={false}>Constant (CBR)</option>
+            </select>
+          </label>
+        {:else if opts.format === "ogg"}
+          <label>Quality
+            <select value={Math.round(opts.ogg_quality * 10)} onchange={(e) => (opts.ogg_quality = Number(e.currentTarget.value) / 10)}>
+              {#each [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as q (q)}<option value={q}>{q}{q === 6 ? " (default)" : ""}</option>{/each}
+            </select>
+          </label>
+        {:else}
+          <label>Bit depth
+            <select bind:value={opts.bit_depth}>
+              <option value={16}>16-bit</option>
+              <option value={24}>24-bit</option>
+              {#if opts.format !== "flac"}<option value={32}>32-bit float</option>{/if}
+            </select>
+          </label>
+        {/if}
       </div>
-      <label class="check"><input type="checkbox" bind:checked={opts.dither} disabled={opts.bit_depth === 32} /> Dither when reducing word length (TPDF)</label>
+      {#if opts.format === "mp3"}
+        <div class="grid">
+          {#if opts.mp3_vbr}
+            <label>VBR quality
+              <select bind:value={opts.mp3_quality}>
+                {#each [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] as q (q)}<option value={q}>V{q}{q === 0 ? " (best)" : ""}</option>{/each}
+              </select>
+            </label>
+          {:else}
+            <label>Constant bitrate
+              <select bind:value={opts.mp3_bitrate}>
+                {#each MP3_BITRATES as b (b)}<option value={b}>{b} kbit/s</option>{/each}
+              </select>
+            </label>
+          {/if}
+        </div>
+      {/if}
+      {#if lossy}
+        <p class="hint">MP3 and Ogg Vorbis files are made at 44.1 or 48 kHz from the project mix, resampled when the project runs at another rate.</p>
+      {:else}
+        <label class="check"><input type="checkbox" bind:checked={opts.dither} disabled={opts.bit_depth === 32} /> Dither when reducing word length (TPDF)</label>
+      {/if}
       {#if mode === "export-tracks"}
         <label class="check"><input type="checkbox" bind:checked={opts.include_own_pregap} /> Include each track's own pause at its start</label>
         <label class="check"><input type="checkbox" bind:checked={opts.include_next_pregap} /> Include the next track's pause at its end</label>
@@ -190,7 +244,7 @@
       {/if}
       <h4>Tags</h4>
       <div class="tags">
-        {#if opts.format === "flac"}
+        {#if opts.format === "flac" || opts.format === "ogg"}
           <label class="check"><input type="checkbox" bind:checked={opts.write_vorbis_comments} /> Vorbis comments</label>
         {:else}
           {#if opts.format === "wav"}
@@ -208,7 +262,7 @@
     {:else if mode === "backup"}
       <p class="note">Copies the project and every original audio file into a new folder, so the whole disc can be moved or archived.</p>
     {:else if mode === "markers"}
-      <p class="note">Reads the cue markers stored in the project's WAV files and places a track at each one.</p>
+      <p class="note">Reads the markers stored in the project's WAV and AIFF files and places a track at each one.</p>
     {/if}
     {#snippet footer()}
       <button class="ghost" onclick={() => (app.dialog = null)}>Cancel</button>

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { COLUMNS } from "../lib/store.svelte";
   import { msf } from "../lib/time";
-  import type { ProjectSettings } from "../lib/types";
+  import { khz, PROJECT_RATES, type ProjectSettings } from "../lib/types";
 
   type Key = keyof ProjectSettings;
   let {
@@ -21,6 +21,12 @@
 </script>
 
 {#if section === "disc"}
+  <label class="row">Sample rate
+    <select value={value.sample_rate} onchange={(e) => set("sample_rate", Number(e.currentTarget.value))}>
+      {#each PROJECT_RATES as r (r)}<option value={r}>{khz(r)}{r === 44100 ? " (CD)" : ""}</option>{/each}
+    </select>
+  </label>
+  <p class="note">Playback and audio exports run at this rate. The DDP image is always written at 44.1 kHz and 16 bits, resampled and dithered when the project runs higher.</p>
   <label class="row">Maximum disc length
     <span class="pair">
       <input type="number" min="1" max="99" value={value.max_minutes} onchange={frames("max_minutes")} /> min

@@ -1,10 +1,22 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { ImportOptions, Issue, PeakReport, Pause, Project, Source, Verification } from "./types";
 
+export interface UpdateCheck {
+  current: string;
+  latest: string | null;
+  newer: boolean;
+  url: string;
+  problem: string | null;
+}
+
 export const api = {
   importAudio: (project: Project, paths: string[], options: ImportOptions) =>
     invoke<Project>("import_audio", { project, paths, options }),
   loadSource: (project: Project, path: string) => invoke<[Project, number]>("load_source", { project, path }),
+  probeRates: (paths: string[]) => invoke<(number | null)[]>("probe_rates", { paths }),
+  setProjectRate: (project: Project, rate: number) => invoke<Project>("set_project_rate", { project, rate }),
+  checkUpdates: () => invoke<UpdateCheck>("check_updates"),
+  openRelease: (url: string) => invoke<void>("open_release", { url }),
   setRecent: (paths: string[]) => invoke<void>("set_recent", { paths }),
   openProject: (path: string) => invoke<Project>("open_project", { path }),
   saveProject: (path: string, project: Project) => invoke<void>("save_project", { path, project }),

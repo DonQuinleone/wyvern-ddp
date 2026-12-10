@@ -2,8 +2,11 @@ import { invoke } from "@tauri-apps/api/core";
 import type { Settings } from "./store.svelte";
 import type { ImportOptions, Project } from "./types";
 
+export type AudioFormat = "wav" | "aiff" | "flac" | "mp3" | "ogg";
+
 export interface AudioExportOptions {
-  format: "wav" | "aiff" | "flac";
+  format: AudioFormat;
+  /** 0 follows the project rate (for MP3 and Ogg Vorbis, the nearer of 44.1 and 48 kHz). */
   sample_rate: number;
   bit_depth: number;
   dither: boolean;
@@ -16,11 +19,24 @@ export interface AudioExportOptions {
   include_cover: boolean;
   filename_template: string;
   subfolder_from_album: boolean;
+  mp3_vbr: boolean;
+  mp3_bitrate: number;
+  mp3_quality: number;
+  ogg_quality: number;
+}
+
+export const isLossy = (f: AudioFormat) => f === "mp3" || f === "ogg";
+
+/** The rate a file is written at: the chosen one, or the project's. */
+export function exportRate(o: AudioExportOptions, projectRate: number): number {
+  if (o.sample_rate) return o.sample_rate;
+  if (isLossy(o.format)) return projectRate % 48000 === 0 ? 48000 : 44100;
+  return projectRate;
 }
 
 export const defaultAudioExport = (): AudioExportOptions => ({
   format: "wav",
-  sample_rate: 44100,
+  sample_rate: 0,
   bit_depth: 16,
   dither: true,
   include_own_pregap: false,
@@ -32,6 +48,10 @@ export const defaultAudioExport = (): AudioExportOptions => ({
   include_cover: true,
   filename_template: "{track:02} {title}",
   subfolder_from_album: false,
+  mp3_vbr: true,
+  mp3_bitrate: 320,
+  mp3_quality: 0,
+  ogg_quality: 0.6,
 });
 
 export const exportsApi = {
@@ -57,5 +77,5 @@ export const exportsApi = {
   csv: (project: Project, path: string) => invoke<void>("export_csv", { project, path }),
   backup: (project: Project, name: string, dir: string) => invoke<string>("backup_project", { project, name, dir }),
   importCue: (path: string, options: ImportOptions) => invoke<Project>("import_cue", { path, options }),
-  wavMarkers: (path: string) => invoke<[number, string][]>("wav_markers", { path }),
+  fileMarkers: (path: string) => invoke<[number, string][]>("file_markers", { path }),
 };

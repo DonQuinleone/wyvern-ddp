@@ -96,6 +96,9 @@
         <label class="check"><input type="checkbox" bind:checked={s.ripple} onchange={save} /> Moving or trimming a clip moves the clips after it</label>
         <h4>Projects</h4>
         <label class="check"><input type="checkbox" bind:checked={s.reopen} onchange={save} /> Reopen the projects that were open when Wyvern last closed</label>
+        <h4>Updates</h4>
+        <label class="check"><input type="checkbox" bind:checked={s.checkUpdatesAtLaunch} onchange={save} /> Check GitHub for a newer version when Wyvern starts</label>
+        <p class="note">Only the app version is sent. You can also check at any time with Help, Check for Updates.</p>
       {:else if tab === "import"}
         <p class="note">How file names become track titles. Spacing between tracks is a project setting (File, Project Settings).</p>
         <h4>Titles</h4>
@@ -103,6 +106,15 @@
         <label class="check"><input type="checkbox" bind:checked={s.import.remove_leading_numbers} onchange={save} disabled={!s.import.titles_from_filenames} /> Remove leading track numbers</label>
         <label class="check"><input type="checkbox" bind:checked={s.import.underscores_to_spaces} onchange={save} disabled={!s.import.titles_from_filenames} /> Turn underscores into spaces</label>
         <label class="check"><input type="checkbox" bind:checked={s.import.title_case} onchange={save} disabled={!s.import.titles_from_filenames} /> Capitalise each word</label>
+        <h4>Markers</h4>
+        <label class="row">Markers in WAV and AIFF files
+          <select bind:value={s.markers} onchange={save}>
+            <option value="ask">Ask each time</option>
+            <option value="always">Always start tracks at them</option>
+            <option value="never">Never use them</option>
+          </select>
+        </label>
+        <p class="note">Markers set in another editor can start CD tracks, named after the marker.</p>
         <h4>Files</h4>
         <label class="row">Mono files play
           <select bind:value={s.import.mono} onchange={save}>
