@@ -4,7 +4,7 @@
 
   const FIXED: Record<string, [string, string][]> = {
     Editing: [["Shift + Delete", "Delete only the selected clips"], ["Alt + Delete", "Delete the selected clips and close the gap"], ["Shift + nudge", "Nudge by one second"], ["⌘C / ⌘V", "Copy selected clips, paste at the playhead"], ["⌘Z / ⇧⌘Z", "Undo or redo"], ["⌘A", "Select every clip"]],
-    Timeline: [["⌘0", "Zoom to fit"], ["⌘ + scroll", "Zoom around the pointer"], ["Shift + scroll", "Scroll sideways"], ["Alt + scroll", "Waveform height"], ["Drag on the ruler", "Set the cycle range"], ["Alt + drag a track marker", "Move it without its pause"], ["Double-click the marker strip", "Add a track"]],
+    Timeline: [["⌘0", "Zoom to fit"], ["⌘ + scroll", "Zoom around the pointer"], ["Shift + scroll", "Scroll sideways"], ["Alt + scroll", "Waveform height"], ["Drag on the ruler", "Set the cycle range"], ["Alt + drag a track marker", "Move it without its pause"], ["Drag a clip's gain line", "Change its gain; Shift for 0.1 dB steps"], ["Double-click the marker strip", "Add a track"]],
     Projects: [["⌘N / ⌘O / ⌘S", "New, open or save"], ["⌘I", "Add audio files"], ["⇧⌘D", "Write a DDP image"], ["⇧⌘E", "Export tracks"], ["⌘,", "Settings"]],
   };
 
