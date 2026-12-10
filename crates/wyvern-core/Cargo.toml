@@ -19,6 +19,9 @@ miniz_oxide = "0.9"
 pdf-writer = "0.15"
 png = "0.18"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+mp3lame-encoder = "0.3"
+vorbis_rs = "0.5"
+base64 = "0.23"
 
 [dev-dependencies]
 tempfile = "3"

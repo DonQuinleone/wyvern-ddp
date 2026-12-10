@@ -1,5 +1,5 @@
-//! Markers stored in WAV files (`cue ` chunk with `LIST`/`adtl` labels), for creating CD
-//! tracks from markers set in another editor.
+//! Markers stored in WAV files (`cue ` chunk with `LIST`/`adtl` labels) and AIFF files (`MARK`
+//! chunk), for creating CD tracks from markers set in another editor.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -19,6 +19,67 @@ fn text(b: &[u8]) -> String {
 
 fn u32le(b: &[u8]) -> u32 {
     u32::from_le_bytes(b[..4].try_into().unwrap())
+}
+
+/// Markers in a WAV or AIFF file, as (sample frame at the file's own rate, label) in position
+/// order. Other formats give an empty list.
+pub fn file_markers(path: &Path) -> Result<Vec<(u64, String)>> {
+    let wav = wav_markers(path)?;
+    if !wav.is_empty() {
+        return Ok(wav);
+    }
+    aiff_markers(path)
+}
+
+/// Markers from an AIFF or AIFC `MARK` chunk. A file without markers, or one that is not an
+/// AIFF, gives an empty list.
+pub fn aiff_markers(path: &Path) -> Result<Vec<(u64, String)>> {
+    let mut f = File::open(path).at(path)?;
+    let len = f.metadata().at(path)?.len();
+    let mut head = [0u8; 12];
+    if f.read_exact(&mut head).is_err()
+        || &head[0..4] != b"FORM"
+        || !matches!(&head[8..12], b"AIFF" | b"AIFC")
+    {
+        return Ok(Vec::new());
+    }
+    let mut pos = 12u64;
+    while pos + 8 <= len {
+        let mut ch = [0u8; 8];
+        f.seek(SeekFrom::Start(pos)).at(path)?;
+        f.read_exact(&mut ch).at(path)?;
+        let size = u32::from_be_bytes(ch[4..8].try_into().unwrap()) as u64;
+        if &ch[0..4] == b"MARK" && size <= 1 << 24 {
+            let mut body = vec![0u8; size as usize];
+            f.read_exact(&mut body).at(path)?;
+            let mut out = parse_mark(&body);
+            out.sort_by_key(|(p, _)| *p);
+            return Ok(out);
+        }
+        pos += 8 + size + (size & 1);
+    }
+    Ok(Vec::new())
+}
+
+/// Marker count, then per marker: id, position and a Pascal string padded to an even length.
+fn parse_mark(body: &[u8]) -> Vec<(u64, String)> {
+    let mut out = Vec::new();
+    let Some(n) = body.get(..2) else {
+        return out;
+    };
+    let n = u16::from_be_bytes([n[0], n[1]]);
+    let mut i = 2;
+    for _ in 0..n {
+        let Some(m) = body.get(i..i + 7) else {
+            break;
+        };
+        let position = u32::from_be_bytes(m[2..6].try_into().unwrap()) as u64;
+        let name_len = m[6] as usize;
+        let name = body.get(i + 7..i + 7 + name_len).unwrap_or(&[]);
+        out.push((position, text(name)));
+        i += 7 + name_len + (name_len + 1) % 2;
+    }
+    out
 }
 
 /// Markers as (sample frame at the file's own rate, label), in position order. A file without
@@ -121,6 +182,36 @@ mod tests {
             v.push(0);
         }
         v
+    }
+
+    #[test]
+    fn reads_aiff_markers() {
+        let mut mark = 2u16.to_be_bytes().to_vec();
+        for (id, pos, name) in [(1u16, 88_200u32, &b"Verse"[..]), (2, 0, b"Hook")] {
+            mark.extend_from_slice(&id.to_be_bytes());
+            mark.extend_from_slice(&pos.to_be_bytes());
+            mark.push(name.len() as u8);
+            mark.extend_from_slice(name);
+            if name.len() % 2 == 0 {
+                mark.push(0);
+            }
+        }
+        let mut body = b"AIFF".to_vec();
+        for (id, data) in [(b"COMM", vec![0u8; 18]), (b"MARK", mark)] {
+            body.extend_from_slice(id);
+            body.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            body.extend_from_slice(&data);
+        }
+        let mut aiff = b"FORM".to_vec();
+        aiff.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        aiff.extend(body);
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("markers.aif");
+        std::fs::write(&path, aiff).unwrap();
+        assert_eq!(
+            file_markers(&path).unwrap(),
+            vec![(0, "Hook".to_string()), (88_200, "Verse".to_string())]
+        );
     }
 
     #[test]

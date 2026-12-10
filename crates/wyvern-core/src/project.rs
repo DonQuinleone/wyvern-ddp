@@ -11,11 +11,15 @@ use crate::cdtext::{CdText, Genre, LANGUAGE_ENGLISH, TextFields};
 use crate::codes;
 use crate::disc::{Disc, DiscTrack};
 use crate::error::IoContext;
-use crate::msf::{FIRST_PREGAP, SAMPLES_PER_FRAME};
+use crate::msf::{FIRST_PREGAP, SAMPLE_RATE, SAMPLES_PER_FRAME};
 use crate::{Error, Result};
 
 pub const FORMAT_VERSION: u32 = 1;
 pub const EXTENSION: &str = "wyvern";
+/// Rates a project can run at. The DDP is always written at 44.1 kHz.
+pub const PROJECT_RATES: [u32; 8] = [
+    44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000,
+];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -26,6 +30,8 @@ pub struct Album {
     pub language: u8,
     pub master_id: String,
     pub cover: Option<PathBuf>,
+    /// Release year, written to file tags only.
+    pub year: String,
 }
 
 impl Default for Album {
@@ -37,6 +43,7 @@ impl Default for Album {
             language: LANGUAGE_ENGLISH,
             master_id: String::new(),
             cover: None,
+            year: String::new(),
         }
     }
 }
@@ -69,7 +76,7 @@ pub struct Source {
     pub id: u64,
     pub path: PathBuf,
     pub info: SourceInfo,
-    /// 44.1 kHz float copy used when the original cannot be read directly.
+    /// Float copy at the project rate, used when the original cannot be read directly.
     #[serde(default)]
     pub converted: Option<PathBuf>,
     /// Length in timeline (44.1 kHz) samples.
@@ -189,6 +196,9 @@ pub struct Project {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProjectSettings {
+    /// Rate the project plays and exports at, one of [`PROJECT_RATES`]. Positions stay in
+    /// 1/44 100 s units at every rate.
+    pub sample_rate: u32,
     pub max_minutes: u32,
     pub max_seconds: u32,
     /// Spacing used when audio is added, in CD frames.
@@ -208,6 +218,7 @@ pub struct ProjectSettings {
 impl Default for ProjectSettings {
     fn default() -> Self {
         Self {
+            sample_rate: SAMPLE_RATE,
             max_minutes: 79,
             max_seconds: 48,
             pause_frames: 150,
@@ -249,6 +260,16 @@ impl Project {
         let id = self.next_id;
         self.next_id += 1;
         id
+    }
+
+    /// The project rate, or 44.1 kHz if the file holds one Wyvern does not support.
+    pub fn rate(&self) -> u32 {
+        let r = self.settings.sample_rate;
+        if PROJECT_RATES.contains(&r) {
+            r
+        } else {
+            SAMPLE_RATE
+        }
     }
 
     pub fn source(&self, id: u64) -> Option<&Source> {
