@@ -4,6 +4,7 @@ use serde::Serialize;
 
 use super::mix::Mixer;
 use crate::Result;
+use crate::msf::{from_rate, to_rate};
 use crate::project::Project;
 
 pub fn gain_to_db(g: f64) -> f64 {
@@ -91,8 +92,10 @@ pub struct PeakReport {
 /// Scans the mix between two timeline samples.
 pub fn find_peaks(project: &Project, start: u64, end: u64, max_hits: usize) -> Result<PeakReport> {
     let mut mixer = Mixer::new(project)?;
+    let rate = mixer.rate();
+    let (start, end) = (to_rate(start, rate), to_rate(end, rate));
     let mut tp = TruePeak::new();
-    let block = 44_100u64;
+    let block = rate as u64;
     let mut buf = vec![0f32; block as usize * 2];
     let mut report = PeakReport {
         sample_peak_db: f64::NEG_INFINITY,
@@ -148,6 +151,11 @@ pub fn find_peaks(project: &Project, start: u64, end: u64, max_hits: usize) -> R
         .fold(f64::NEG_INFINITY, f64::max);
     report.hits.sort_by(|a, b| b.true_db.total_cmp(&a.true_db));
     report.hits.truncate(max_hits);
+    for h in &mut report.hits {
+        h.position = from_rate(h.position, rate);
+        h.from = from_rate(h.from, rate);
+        h.to = from_rate(h.to, rate);
+    }
     Ok(report)
 }
 
@@ -157,6 +165,8 @@ pub fn region_peak(project: &Project, source: u64, offset: u64, length: u64) -> 
         return Ok((f64::NEG_INFINITY, f64::NEG_INFINITY));
     };
     let mut reader = super::open(s)?;
+    let rate = reader.layout().sample_rate;
+    let (offset, length) = (to_rate(offset, rate), to_rate(length, rate));
     let mut tp = TruePeak::new();
     let mut buf = vec![0f32; 2 * 65_536];
     let (mut sp, mut tpk) = (0f32, 0f32);
@@ -181,10 +191,12 @@ pub struct Pause {
 
 /// Finds stretches of the mix below `threshold_db` lasting at least `min_len` samples.
 pub fn detect_pauses(project: &Project, threshold_db: f64, min_len: u64) -> Result<Vec<Pause>> {
-    let end = project.audio_end();
     let mut mixer = Mixer::new(project)?;
+    let rate = mixer.rate();
+    let end = to_rate(project.audio_end(), rate);
+    let min_len = to_rate(min_len, rate);
     let threshold = 10f64.powf(threshold_db / 20.0) as f32;
-    let block = 44_100u64;
+    let block = rate as u64;
     let mut buf = vec![0f32; block as usize * 2];
     let mut pauses = Vec::new();
     let mut quiet_since: Option<u64> = None;
@@ -199,7 +211,10 @@ pub fn detect_pauses(project: &Project, threshold_db: f64, min_len: u64) -> Resu
                 (false, None) => quiet_since = Some(at),
                 (true, Some(s)) => {
                     if at - s >= min_len {
-                        pauses.push(Pause { start: s, end: at });
+                        pauses.push(Pause {
+                            start: from_rate(s, rate),
+                            end: from_rate(at, rate),
+                        });
                     }
                     quiet_since = None;
                 }
@@ -211,24 +226,31 @@ pub fn detect_pauses(project: &Project, threshold_db: f64, min_len: u64) -> Resu
     Ok(pauses)
 }
 
-/// Waveform overview of a source: per block of `block` samples, (min, max) per channel
+/// Waveform overview of a source: per block of `block` timeline samples, (min, max) per channel
 /// scaled to i8.
 pub fn overview(project: &Project, source: u64, block: u64) -> Result<Vec<[i8; 4]>> {
     let Some(s) = project.source(source) else {
         return Ok(Vec::new());
     };
     let mut reader = super::open(s)?;
-    let mut out = Vec::with_capacity((s.length / block + 1) as usize);
-    let chunk = block * 256;
-    let mut buf = vec![0f32; (chunk * 2) as usize];
-    let mut pos = 0;
+    let rate = reader.layout().sample_rate;
+    let blocks = s.length.div_ceil(block);
+    let mut out = Vec::with_capacity(blocks as usize);
+    let mut buf = Vec::new();
     let q = |v: f32| (v.clamp(-1.0, 1.0) * 127.0).round() as i8;
-    while pos < s.length {
-        let n = (s.length - pos).min(chunk) as usize;
-        reader.read(pos, &mut buf[..2 * n])?;
-        for b in buf[..2 * n].chunks(2 * block as usize) {
+    let mut k = 0;
+    while k < blocks {
+        // Block boundaries in the source's own samples; whole blocks at 44.1 kHz.
+        let first = to_rate(k * block, rate);
+        let last = (k + 256).min(blocks);
+        let n = to_rate((last * block).min(s.length), rate) - first;
+        buf.resize(2 * n as usize, 0.0);
+        reader.read(first, &mut buf)?;
+        for j in k..last {
+            let a_end = to_rate(((j + 1) * block).min(s.length), rate) - first;
+            let a_start = to_rate(j * block, rate) - first;
             let (mut a, mut c) = ([1f32, 1f32], [-1f32, -1f32]);
-            for f in b.chunks(2) {
+            for f in buf[2 * a_start as usize..2 * a_end as usize].chunks(2) {
                 for ch in 0..2 {
                     a[ch] = a[ch].min(f[ch]);
                     c[ch] = c[ch].max(f[ch]);
@@ -236,7 +258,7 @@ pub fn overview(project: &Project, source: u64, block: u64) -> Result<Vec<[i8; 4
             }
             out.push([q(a[0]), q(c[0]), q(a[1]), q(c[1])]);
         }
-        pos += n as u64;
+        k = last;
     }
     Ok(out)
 }

@@ -90,7 +90,7 @@
       <dt>Length</dt><dd class="mono">{msf(clip.length / SPF)}</dd>
       <dt>File</dt><dd class="path" title={source.path}>{source.path.split(/[\\/]/).pop()}</dd>
       <dt>Format</dt><dd>{source.info.format.toUpperCase()}, {(source.info.sample_rate / 1000).toFixed(1)} kHz, {source.info.float ? "float" : `${source.info.bits}-bit`}, {source.info.channels === 1 ? "mono" : `${source.info.channels} ch`}</dd>
-      {#if source.converted}<dt>Playback</dt><dd>Converted to 44.1 kHz float</dd>{/if}
+      {#if source.converted}<dt>Playback</dt><dd>Converted to {(doc.project.settings.sample_rate / 1000).toFixed(1)} kHz float</dd>{/if}
     </dl>
     {#if source.info.channels === 1 || source.channel_map !== "both"}
       <label>Mono source plays
@@ -162,6 +162,8 @@
     {#if doc.project.album.genre}
       <label>Genre description <input value={doc.project.album.genre.text} onblur={(e) => doc.edit("Genre text", (p) => (p.album.genre!.text = e.currentTarget.value))} /></label>
     {/if}
+    <label>Year <input value={doc.project.album.year} maxlength="4" inputmode="numeric" placeholder="Written into file tags only"
+      onblur={(e) => e.currentTarget.value.trim() !== doc.project.album.year && doc.edit("Year", (p) => (p.album.year = e.currentTarget.value.trim()))} /></label>
     <label>Master ID <input value={doc.project.album.master_id} maxlength="48" placeholder="Written into the DDP identifier"
       onblur={(e) => e.currentTarget.value !== doc.project.album.master_id && doc.edit("Master ID", (p) => (p.album.master_id = e.currentTarget.value))} /></label>
     <div class="cover">

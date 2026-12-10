@@ -1021,7 +1021,7 @@
     {#if doc.project.clips.length === 0}
       <div class="empty">
         <p>Drop audio files here or choose <strong>Add audio files</strong> to start a disc.</p>
-        <p class="hint">WAV, AIFF, FLAC, MP3 and Ogg at any sample rate. Wyvern converts to 44.1 kHz for the CD.</p>
+        <p class="hint">WAV, AIFF, FLAC, MP3 and Ogg at any sample rate. Wyvern converts them to the project rate, and the DDP to 44.1 kHz.</p>
       </div>
     {/if}
   {/if}

@@ -137,6 +137,8 @@ pub fn export_cue_with_audio(
         AudioFormat::Wav => "WAVE",
         AudioFormat::Aiff => "AIFF",
         AudioFormat::Flac => "FLAC",
+        AudioFormat::Mp3 => "MP3",
+        AudioFormat::Ogg => "OGG",
     };
     export_disc_from(project, image_start(project), &audio_path, opts, progress)?;
     fs::write(cue_path, cue_text(project, &name, kind)).at(cue_path)?;
@@ -364,7 +366,7 @@ fn raw_source(p: &mut Project, path: &Path, big_endian: bool, cache_dir: &Path) 
         });
     }
     let converted = if big_endian {
-        let dest = convert::cache_path(cache_dir, &path)?;
+        let dest = convert::cache_path(cache_dir, &path, SAMPLE_RATE)?;
         if !dest.is_file() {
             fs::create_dir_all(cache_dir).at(cache_dir)?;
             swap_to_wav(&path, &dest, frames)?;

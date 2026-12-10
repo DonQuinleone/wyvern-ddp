@@ -14,11 +14,15 @@
   const doc = $derived(app.doc);
 
   function set<K extends keyof ProjectSettings>(key: K, v: ProjectSettings[K]) {
-    doc?.edit("Project settings", (p) => (p.settings[key] = v));
+    if (!doc) return;
+    // A new rate means converting the project's audio first.
+    if (key === "sample_rate") app.setProjectRate(doc, v as number);
+    else doc.edit("Project settings", (p) => (p.settings[key] = v));
   }
 
-  function useDefaults() {
-    doc?.edit("Project settings", (p) => (p.settings = structuredClone($state.snapshot(app.settings.projectDefaults))));
+  async function useDefaults() {
+    if (!doc || !(await app.setProjectRate(doc, app.settings.projectDefaults.sample_rate))) return;
+    doc.edit("Project settings", (p) => (p.settings = structuredClone($state.snapshot(app.settings.projectDefaults))));
   }
 
   function makeDefaults() {

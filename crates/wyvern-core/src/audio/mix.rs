@@ -3,10 +3,12 @@
 use std::collections::HashMap;
 
 use super::pcm::PcmReader;
-use crate::Result;
+use super::render::Render;
 use crate::ddp::SampleSource;
 use crate::fade::FadeShape;
+use crate::msf::{SAMPLE_RATE, to_rate};
 use crate::project::{Clip, Fade, Project};
+use crate::{Error, Result};
 
 pub fn db_to_gain(db: f64) -> f64 {
     if db == 0.0 {
@@ -64,33 +66,55 @@ impl MixClip {
     }
 }
 
-/// Renders the audible clips of a project at any timeline position.
+/// Renders the audible clips of a project at any position, in samples at the project rate.
 pub struct Mixer {
     clips: Vec<MixClip>,
     readers: HashMap<u64, PcmReader>,
     scratch: Vec<f32>,
+    rate: u32,
 }
 
 impl Mixer {
     pub fn new(project: &Project) -> Result<Self> {
+        let rate = project.rate();
         let mut clips: Vec<MixClip> = project.audible_clips().map(MixClip::from).collect();
+        if rate != SAMPLE_RATE {
+            clips.iter_mut().for_each(|c| c.convert_to(rate));
+        }
         clips.sort_by_key(|c| c.position);
         let mut readers = HashMap::new();
         for c in &clips {
             if let std::collections::hash_map::Entry::Vacant(e) = readers.entry(c.source)
                 && let Some(s) = project.source(c.source)
             {
-                e.insert(super::open(s)?);
+                let reader = super::open(s)?;
+                if reader.layout().sample_rate != rate {
+                    return Err(Error::Audio {
+                        path: s.path.clone(),
+                        reason: format!(
+                            "the audio is at {} Hz but the project runs at {rate} Hz; open the \
+                             project again to convert it",
+                            reader.layout().sample_rate
+                        ),
+                    });
+                }
+                e.insert(reader);
             }
         }
         Ok(Self {
             clips,
             readers,
             scratch: Vec::new(),
+            rate,
         })
     }
 
-    /// Mixes interleaved stereo for timeline samples `start..start + out.len() / 2`.
+    /// Sample rate of the positions `render` takes and the audio it returns.
+    pub fn rate(&self) -> u32 {
+        self.rate
+    }
+
+    /// Mixes interleaved stereo for samples `start..start + out.len() / 2` at the mixer's rate.
     pub fn render(&mut self, start: u64, out: &mut [f32]) -> Result<()> {
         out.fill(0.0);
         let frames = (out.len() / 2) as u64;
@@ -129,6 +153,19 @@ impl Mixer {
             }
         }
         Ok(())
+    }
+}
+
+impl MixClip {
+    /// Moves a clip from timeline units to samples at `rate`. Ends are converted rather than
+    /// lengths, so clips that touch on the timeline still touch.
+    fn convert_to(&mut self, rate: u32) {
+        let end = to_rate(self.position + self.length, rate);
+        self.position = to_rate(self.position, rate);
+        self.length = end - self.position;
+        self.offset = to_rate(self.offset, rate);
+        self.fade_in.length = to_rate(self.fade_in.length, rate);
+        self.fade_out.length = to_rate(self.fade_out.length, rate);
     }
 }
 
@@ -172,20 +209,19 @@ impl Quantizer {
     }
 }
 
-/// Sequential 16-bit source for the DDP writer: the project mix from timeline sample 0.
+/// Sequential 16-bit source for the DDP writer: the project mix from timeline sample 0, at
+/// 44.1 kHz whatever the project rate.
 pub struct ProjectSource {
-    mixer: Mixer,
+    render: Render,
     quantizer: Quantizer,
-    position: u64,
     buf: Vec<f32>,
 }
 
 impl ProjectSource {
     pub fn new(project: &Project) -> Result<Self> {
         Ok(Self {
-            mixer: Mixer::new(project)?,
+            render: Render::new(project, 0, SAMPLE_RATE)?,
             quantizer: Quantizer::new(16),
-            position: 0,
             buf: Vec::new(),
         })
     }
@@ -194,11 +230,10 @@ impl ProjectSource {
 impl SampleSource for ProjectSource {
     fn read(&mut self, out: &mut [i16]) -> Result<()> {
         self.buf.resize(out.len(), 0.0);
-        self.mixer.render(self.position, &mut self.buf)?;
+        self.render.read(&mut self.buf)?;
         for (o, s) in out.iter_mut().zip(&self.buf) {
             *o = self.quantizer.quantize(*s) as i16;
         }
-        self.position += (out.len() / 2) as u64;
         Ok(())
     }
 }

@@ -1,10 +1,11 @@
 import { listen } from "@tauri-apps/api/event";
-import { api } from "./api";
+import { api, type UpdateCheck } from "./api";
 import { SPF } from "./time";
 import type { ImportOptions, Issue, Meters, Project, ProjectSettings, TextKey } from "./types";
 import { emptyProject, defaultProjectSettings } from "./types";
 
 export type Theme = "dark" | "light" | "system";
+export type MarkerChoice = "ask" | "always" | "never";
 
 /** Title clean-up and mono handling; the spacing half of ImportOptions lives in ProjectSettings. */
 export type TitleOptions = Pick<ImportOptions, "titles_from_filenames" | "remove_leading_numbers" | "underscores_to_spaces" | "title_case" | "mono">;
@@ -12,6 +13,9 @@ export type TitleOptions = Pick<ImportOptions, "titles_from_filenames" | "remove
 export interface Settings {
   theme: Theme;
   import: TitleOptions;
+  /** Whether markers inside added WAV and AIFF files start CD tracks. */
+  markers: MarkerChoice;
+  checkUpdatesAtLaunch: boolean;
   /** Copied into each new project. */
   projectDefaults: ProjectSettings;
   volumeDb: number;
@@ -110,6 +114,8 @@ export const COLUMNS: { key: string; label: string }[] = [
 export const defaultSettings = (): Settings => ({
   theme: "dark",
   import: defaultImport(),
+  markers: "ask",
+  checkUpdatesAtLaunch: false,
   projectDefaults: { ...defaultProjectSettings(), columns: defaultColumns() },
   volumeDb: 0,
   device: null,
@@ -165,7 +171,23 @@ export function importOptions(s: ProjectSettings): ImportOptions {
     after_track: s.after_track,
     after_last_track: s.after_last_track,
     new_lane_per_file: s.new_lane_per_file,
+    markers_to_tracks: false,
   };
+}
+
+export interface Choice {
+  title: string;
+  message: string[];
+  /** Shown as a list under the message, such as marker names. */
+  list?: string[];
+  choices: { id: string; label: string; primary?: boolean }[];
+  /** Label of a checkbox whose state comes back with the answer. */
+  check?: string;
+}
+
+export interface Answer {
+  id: string;
+  checked: boolean;
 }
 
 export type Selection =
@@ -364,7 +386,11 @@ class App {
   fades = $state<{ clip: number; side: "in" | "out" } | null>(null);
   /** Rewrites the project on its way to the player while a fade is auditioned; never saved or undone. */
   audition: ((p: Project) => Project) | null = null;
+  choice = $state<Choice | null>(null);
+  /** A newer release found at launch, shown by the update dialog. */
+  update = $state<UpdateCheck | null>(null);
   systemDark = $state(true);
+  private answered: ((a: Answer | null) => void) | undefined;
   private pushTimer: ReturnType<typeof setTimeout> | undefined;
   private validateTimer: ReturnType<typeof setTimeout> | undefined;
   private noticeId = 0;
@@ -405,6 +431,15 @@ class App {
     api.setVolume(10 ** (this.settings.volumeDb / 20));
     if (this.settings.device) api.setDevice(this.settings.device);
     api.setRecent(this.settings.recent).catch(() => {});
+    if (this.settings.checkUpdatesAtLaunch)
+      api
+        .checkUpdates()
+        .then((r) => {
+          if (!r.newer || this.dialog) return;
+          this.update = r;
+          this.dialog = "updates";
+        })
+        .catch(() => {});
     this.newDoc();
   }
 
@@ -426,9 +461,41 @@ class App {
     api.setDevice(null);
   }
 
+  /** Asks a question with several answers; null when it is dismissed. */
+  choose(c: Choice): Promise<Answer | null> {
+    this.answered?.(null);
+    this.choice = c;
+    return new Promise((resolve) => (this.answered = resolve));
+  }
+
+  answer(a: Answer | null) {
+    this.choice = null;
+    const done = this.answered;
+    this.answered = undefined;
+    done?.(a);
+  }
+
+  /** Changes a project's sample rate, converting its audio, as one undoable step. */
+  async setProjectRate(d: Doc, rate: number): Promise<boolean> {
+    if (d.project.settings.sample_rate === rate) return true;
+    try {
+      const p = await api.setProjectRate(d.snapshot, rate);
+      d.replace("Project sample rate", p);
+      return true;
+    } catch (e) {
+      this.notify("error", `Could not change the sample rate: ${e}`);
+      return false;
+    }
+  }
+
   newDoc(project?: Project, path: string | null = null) {
     const d = new Doc(project, path);
-    if (!path) d.project.settings = structuredClone($state.snapshot(this.settings.projectDefaults));
+    if (!path) {
+      // Audio brought in from a DDP image or cue sheet was prepared at the project's own rate.
+      const rate = project?.settings.sample_rate;
+      d.project.settings = structuredClone($state.snapshot(this.settings.projectDefaults));
+      if (rate) d.project.settings.sample_rate = rate;
+    }
     this.docs.push(d);
     this.active = this.docs.length - 1;
     d.markSaved();

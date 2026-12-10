@@ -4,11 +4,11 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::audio::{self, convert};
+use crate::audio::{self, convert, pcm};
 use crate::cdtext::TextFields;
-use crate::msf::{FIRST_PREGAP, SAMPLE_RATE, frames_to_samples};
+use crate::msf::{FIRST_PREGAP, SAMPLE_RATE, SAMPLES_PER_FRAME, frames_to_samples, from_rate};
 use crate::project::{ChannelMap, Clip, Lane, Project, Source, Track, frame_ceil};
-use crate::{Error, Result, ddp};
+use crate::{Error, Result, ddp, markers};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -29,6 +29,8 @@ pub struct ImportOptions {
     pub title_case: bool,
     pub mono: ChannelMap,
     pub new_lane_per_file: bool,
+    /// Markers stored in WAV and AIFF files start CD tracks.
+    pub markers_to_tracks: bool,
 }
 
 impl Default for ImportOptions {
@@ -45,6 +47,7 @@ impl Default for ImportOptions {
             title_case: false,
             mono: ChannelMap::Both,
             new_lane_per_file: false,
+            markers_to_tracks: false,
         }
     }
 }
@@ -86,7 +89,8 @@ pub fn title_from_filename(path: &Path, opts: &ImportOptions) -> String {
     t.trim().to_string()
 }
 
-/// Prepares a source: reads its format and converts it to 44.1 kHz in `cache_dir` if needed.
+/// Prepares a source: reads its format and converts it to the project rate in `cache_dir` if
+/// needed.
 pub fn load_source(
     project: &mut Project,
     path: &Path,
@@ -95,66 +99,131 @@ pub fn load_source(
     progress: &mut dyn FnMut(f32) -> bool,
 ) -> Result<u64> {
     let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-    let (info, layout) = audio::probe(&path)?;
-    let needs = audio::needs_conversion(&info, layout.as_ref());
-    let (converted, length) = if needs {
-        let dest = convert::cache_path(cache_dir, &path)?;
-        let frames = match dest
-            .exists()
-            .then(|| crate::audio::pcm::probe(&dest))
-            .and_then(|r| r.ok().flatten())
-        {
-            Some(l) => l.frames,
-            None => convert::convert(&path, layout.as_ref(), map, &dest, progress)?,
-        };
-        (Some(dest), frames)
-    } else {
-        (None, info.frames)
+    let (info, _) = audio::probe(&path)?;
+    let rate = project.rate();
+    let mut source = Source {
+        id: 0,
+        path,
+        info,
+        converted: None,
+        length: 0,
+        channel_map: map,
+        raw_offset: None,
     };
-    if length == 0 {
+    let frames = prepare(&mut source, rate, cache_dir, progress)?;
+    if frames == 0 {
         return Err(Error::Audio {
-            path,
+            path: source.path,
             reason: "the file holds no audio".into(),
         });
     }
-    let id = project.new_id();
-    project.sources.push(Source {
-        id,
-        path,
-        info,
-        converted,
-        length,
-        channel_map: map,
-        raw_offset: None,
-    });
+    source.length = from_rate(frames, rate);
+    source.id = project.new_id();
+    let id = source.id;
+    project.sources.push(source);
     Ok(id)
 }
 
-/// Converts again any source whose 44.1 kHz copy is missing, as after opening a project that
-/// was moved to another machine.
+/// Points a source at audio that can be read at `rate`: the file itself when it is PCM at that
+/// rate, otherwise a float copy converted to `rate` in `cache_dir`, reused when it is already
+/// there. Returns the number of frames at `rate`.
+fn prepare(
+    s: &mut Source,
+    rate: u32,
+    cache_dir: &Path,
+    progress: &mut dyn FnMut(f32) -> bool,
+) -> Result<u64> {
+    let layout = audio::source_layout(s)?;
+    if let Some(l) = layout.as_ref().filter(|l| l.sample_rate == rate) {
+        s.converted = None;
+        return Ok(l.frames);
+    }
+    let dest = convert::cache_path(cache_dir, &s.path, rate)?;
+    if let Some(l) = dest
+        .exists()
+        .then(|| pcm::probe(&dest))
+        .and_then(|r| r.ok().flatten())
+    {
+        s.converted = Some(dest);
+        return Ok(l.frames);
+    }
+    let readable = layout.is_some() || convert::probe_compressed(&s.path).is_ok();
+    let frames = match (&s.converted, readable) {
+        (_, true) => convert::convert(
+            &s.path,
+            layout.as_ref(),
+            s.channel_map,
+            rate,
+            &dest,
+            progress,
+        )?,
+        // Raw big-endian audio is only readable through its byte-swapped copy.
+        (Some(copy), false) => {
+            let l = pcm::probe(copy)?.ok_or_else(|| Error::Audio {
+                path: copy.clone(),
+                reason: "converted file is not a WAV".into(),
+            })?;
+            convert::convert(copy, Some(&l), ChannelMap::Both, rate, &dest, progress)?
+        }
+        (None, false) => {
+            return Err(Error::Audio {
+                path: s.path.clone(),
+                reason: "the file cannot be read as audio".into(),
+            });
+        }
+    };
+    s.converted = Some(dest);
+    Ok(frames)
+}
+
+/// Whether a source can be read at `rate` as it stands.
+fn readable_at(s: &Source, rate: u32) -> bool {
+    match &s.converted {
+        Some(c) => pcm::probe(c).ok().flatten(),
+        None => audio::source_layout(s).ok().flatten(),
+    }
+    .is_some_and(|l| l.sample_rate == rate)
+}
+
+/// Makes every source readable at the project rate: converts again any whose copy is missing,
+/// as after opening a project that was moved to another machine, and converts all of them
+/// when the project rate has changed. Lengths stay as they are, in timeline units.
 pub fn ensure_converted(
     project: &mut Project,
     cache_dir: &Path,
     progress: &mut dyn FnMut(f32) -> bool,
 ) -> Result<()> {
+    let rate = project.rate();
     let total = project.sources.len().max(1) as f32;
     for (i, s) in project.sources.iter_mut().enumerate() {
-        if s.converted.is_some() || s.raw_offset.is_some() {
+        if readable_at(s, rate) {
             continue;
         }
-        let (info, layout) = audio::probe(&s.path)?;
-        if !audio::needs_conversion(&info, layout.as_ref()) {
-            continue;
-        }
-        let dest = convert::cache_path(cache_dir, &s.path)?;
-        if !dest.exists() {
-            convert::convert(&s.path, layout.as_ref(), s.channel_map, &dest, &mut |f| {
-                progress((i as f32 + f) / total)
-            })?;
-        }
-        s.converted = Some(dest);
+        prepare(s, rate, cache_dir, &mut |f| {
+            progress((i as f32 + f) / total)
+        })?;
     }
     Ok(())
+}
+
+/// Track starts from the markers stored in a file, as (frame, label) for a file placed at
+/// timeline sample `position`. A marker within a second of the start names the file's own track
+/// instead and is returned with `None`.
+fn marker_tracks(path: &Path, source_rate: u32, position: u64) -> Vec<(Option<u32>, String)> {
+    let mut out: Vec<(Option<u32>, String)> = Vec::new();
+    for (at, label) in markers::file_markers(path).unwrap_or_default() {
+        let at = from_rate(at, source_rate);
+        let frame = ((position + at + SAMPLES_PER_FRAME / 2) / SAMPLES_PER_FRAME) as u32;
+        let start = if at < SAMPLE_RATE as u64 {
+            None
+        } else {
+            Some(frame)
+        };
+        if !out.iter().any(|(f, _)| *f == start) {
+            out.push((start, label));
+        }
+    }
+    out
 }
 
 /// Appends audio files to the end of a project, one track per file, with HOFA-style marker
@@ -214,21 +283,45 @@ pub fn import_audio(
             fade_out: Default::default(),
             muted: false,
         });
+        let mut title = if opts.titles_from_filenames {
+            title_from_filename(path, opts)
+        } else {
+            String::new()
+        };
+        let mut marked = Vec::new();
+        if opts.markers_to_tracks {
+            let rate = project.source(source).unwrap().info.sample_rate;
+            for (frame, label) in marker_tracks(path, rate, position) {
+                match frame {
+                    None if !label.is_empty() => title = label,
+                    Some(f) if f > start => marked.push((f, label)),
+                    _ => {}
+                }
+            }
+        }
         let tid = project.new_id();
         project.tracks.push(Track {
             id: tid,
             pregap,
             start,
             text: TextFields {
-                title: if opts.titles_from_filenames {
-                    title_from_filename(path, opts)
-                } else {
-                    String::new()
-                },
+                title,
                 ..Default::default()
             },
             ..Default::default()
         });
+        for (start, title) in marked {
+            let id = project.new_id();
+            project.tracks.push(Track {
+                id,
+                start,
+                text: TextFields {
+                    title,
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+        }
         project.end = frame_ceil(position + length) + opts.after_last_track;
         clips.push(id);
     }

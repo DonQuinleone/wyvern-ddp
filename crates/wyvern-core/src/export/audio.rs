@@ -1,32 +1,34 @@
 //! Track and whole-disc audio files: WAV (RIFF, or RF64 past 4 GB) with RIFF INFO, BWF and
-//! ID3, AIFF with ID3, and FLAC with Vorbis comments and a cover picture.
+//! ID3, AIFF with ID3, FLAC with Vorbis comments and a cover picture, MP3 (LAME) with ID3, and
+//! Ogg Vorbis with Vorbis comments and a cover picture.
 
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{BufWriter, Seek, SeekFrom, Write};
+use std::num::{NonZeroU8, NonZeroU32};
 use std::path::{Path, PathBuf};
 
+use base64::Engine;
 use flacenc::bitsink::ByteSink;
 use flacenc::component::{BitRepr, StreamInfo};
 use flacenc::error::{Verified, Verify};
 use flacenc::source::{Context, Fill, FrameBuf};
-use rubato::audioadapter_buffers::direct::InterleavedSlice;
-use rubato::{
-    Async, FixedAsync, Resampler, SincInterpolationParameters, SincInterpolationType,
-    WindowFunction,
-};
 use serde::{Deserialize, Serialize};
 
 use super::image::{self, Image};
-use crate::audio::mix::{Mixer, Quantizer};
+use crate::audio::mix::Quantizer;
 use crate::audio::pcm::f64_to_extended;
+use crate::audio::render::Render;
 use crate::cdtext::GENRES;
 use crate::error::IoContext;
-use crate::msf::{SAMPLE_RATE, SAMPLES_PER_FRAME, frames_to_samples};
-use crate::project::Project;
+use crate::msf::{SAMPLE_RATE, frames_to_samples};
+use crate::project::{PROJECT_RATES, Project};
 use crate::{Error, Result};
 
-pub const SAMPLE_RATES: [u32; 6] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000];
+pub const SAMPLE_RATES: [u32; 8] = PROJECT_RATES;
+/// Rates the MP3 and Ogg Vorbis encoders are given.
+pub const LOSSY_RATES: [u32; 2] = [44_100, 48_000];
+pub const MP3_BITRATES: [u32; 9] = [64, 96, 112, 128, 160, 192, 224, 256, 320];
 const SOFTWARE: &str = "Wyvern DDP";
 const BLOCK: usize = 16_384;
 const FLAC_BLOCK: usize = 4_096;
@@ -38,6 +40,8 @@ pub enum AudioFormat {
     Wav,
     Aiff,
     Flac,
+    Mp3,
+    Ogg,
 }
 
 impl AudioFormat {
@@ -46,7 +50,13 @@ impl AudioFormat {
             Self::Wav => "wav",
             Self::Aiff => "aif",
             Self::Flac => "flac",
+            Self::Mp3 => "mp3",
+            Self::Ogg => "ogg",
         }
+    }
+
+    pub fn is_lossy(self) -> bool {
+        matches!(self, Self::Mp3 | Self::Ogg)
     }
 }
 
@@ -54,9 +64,9 @@ impl AudioFormat {
 #[serde(default)]
 pub struct AudioExportOptions {
     pub format: AudioFormat,
-    /// One of [`SAMPLE_RATES`].
+    /// One of [`SAMPLE_RATES`], or of [`LOSSY_RATES`] for MP3 and Ogg Vorbis.
     pub sample_rate: u32,
-    /// 16, 24, or 32 for 32-bit float (WAV and AIFF only).
+    /// 16, 24, or 32 for 32-bit float (WAV and AIFF only). Unused for MP3 and Ogg Vorbis.
     pub bit_depth: u16,
     pub dither: bool,
     pub include_own_pregap: bool,
@@ -72,6 +82,14 @@ pub struct AudioExportOptions {
     /// `{album_performer}`, `{isrc}`, `{upc}`, `{rate}`, `{bits}`.
     pub filename_template: String,
     pub subfolder_from_album: bool,
+    /// MP3: variable bitrate at `mp3_quality`, else constant bitrate at `mp3_bitrate`.
+    pub mp3_vbr: bool,
+    /// MP3 constant bitrate in kbit/s, one of [`MP3_BITRATES`].
+    pub mp3_bitrate: u32,
+    /// MP3 VBR quality, 0 (best, LAME V0) to 9.
+    pub mp3_quality: u8,
+    /// Ogg Vorbis quality, -0.1 to 1.0 (the oggenc scale divided by ten).
+    pub ogg_quality: f32,
 }
 
 impl Default for AudioExportOptions {
@@ -90,12 +108,34 @@ impl Default for AudioExportOptions {
             include_cover: true,
             filename_template: "{track:02} {title}".into(),
             subfolder_from_album: false,
+            mp3_vbr: true,
+            mp3_bitrate: 320,
+            mp3_quality: 0,
+            ogg_quality: 0.6,
         }
     }
 }
 
 impl AudioExportOptions {
     fn check(&self, path: &Path) -> Result<()> {
+        if self.format.is_lossy() {
+            if !LOSSY_RATES.contains(&self.sample_rate) {
+                return Err(bad(
+                    path,
+                    "MP3 and Ogg Vorbis files are made at 44.1 or 48 kHz",
+                ));
+            }
+            if self.format == AudioFormat::Mp3
+                && !self.mp3_vbr
+                && !MP3_BITRATES.contains(&self.mp3_bitrate)
+            {
+                return Err(bad(
+                    path,
+                    format!("{} kbit/s is not an MP3 bitrate", self.mp3_bitrate),
+                ));
+            }
+            return Ok(());
+        }
         if !SAMPLE_RATES.contains(&self.sample_rate) {
             return Err(bad(
                 path,
@@ -131,6 +171,7 @@ struct Tags {
     genre: String,
     isrc: String,
     upc: String,
+    year: String,
     /// Track number and total.
     track: Option<(u32, u32)>,
     cover: Option<(Vec<u8>, Image)>,
@@ -171,6 +212,7 @@ fn disc_tags(project: &Project, opts: &AudioExportOptions) -> Result<Tags> {
         message: a.message.clone(),
         genre: album_genre(project),
         upc: project.disc().upc.unwrap_or_default(),
+        year: project.album.year.trim().to_string(),
         cover: load_cover(project, opts)?,
         ..Default::default()
     })
@@ -197,6 +239,7 @@ fn track_tags(project: &Project, i: usize, opts: &AudioExportOptions) -> Result<
         genre: album_genre(project),
         isrc: disc.tracks[i].isrc.clone().unwrap_or_default(),
         upc: disc.upc.unwrap_or_default(),
+        year: project.album.year.trim().to_string(),
         track: Some((i as u32 + 1, disc.tracks.len() as u32)),
         cover: load_cover(project, opts)?,
     })
@@ -453,16 +496,10 @@ fn export_region(
             )?),
             AudioFormat::Aiff => Box::new(AiffSink::create(&tmp, opts, tags, frames_out)?),
             AudioFormat::Flac => Box::new(FlacSink::create(&tmp, opts, tags)?),
+            AudioFormat::Mp3 => Box::new(Mp3Sink::create(&tmp, opts, tags)?),
+            AudioFormat::Ogg => Box::new(OggSink::create(&tmp, opts, tags)?),
         };
-        render(
-            project,
-            start,
-            len,
-            opts.sample_rate,
-            &tmp,
-            &mut *sink,
-            progress,
-        )?;
+        render(project, start, len, opts.sample_rate, &mut *sink, progress)?;
         sink.finish()
     })();
     match result {
@@ -480,68 +517,19 @@ fn render(
     start: u64,
     len: u64,
     rate: u32,
-    path: &Path,
     sink: &mut dyn Sink,
     progress: &mut dyn FnMut(f32) -> bool,
 ) -> Result<()> {
-    let mut mixer = Mixer::new(project)?;
+    let mut source = Render::new(project, start, rate)?;
+    // Exact: `len` is whole CD frames and every rate is a multiple of 75.
+    let total = len * rate as u64 / SAMPLE_RATE as u64;
     let mut buf = vec![0f32; 2 * BLOCK];
     let mut done = 0u64;
-    if rate == SAMPLE_RATE {
-        while done < len {
-            let n = (len - done).min(BLOCK as u64) as usize;
-            mixer.render(start + done, &mut buf[..2 * n])?;
-            sink.write(&buf[..2 * n])?;
-            done += n as u64;
-            if !progress(done as f32 / len as f32) {
-                return Err(Error::Cancelled);
-            }
-        }
-        return Ok(());
-    }
-
-    let total = len * rate as u64 / SAMPLE_RATE as u64;
-    let params = SincInterpolationParameters {
-        sinc_len: 256,
-        f_cutoff: Some(0.95),
-        interpolation: SincInterpolationType::Cubic,
-        oversampling_factor: 256,
-        window: WindowFunction::BlackmanHarris2,
-    };
-    let mut rs = Async::<f32>::new_sinc(
-        rate as f64 / SAMPLE_RATE as f64,
-        1.0,
-        &params,
-        BLOCK,
-        2,
-        FixedAsync::Input,
-    )
-    .map_err(|e| bad(path, e))?;
-    // Start one CD frame early so the filter settles on real audio, and read past the end
-    // (the mixer returns silence there) until the output is complete.
-    let pre = start.min(SAMPLES_PER_FRAME);
-    let mut skip = rs.output_delay() as u64 + pre * rate as u64 / SAMPLE_RATE as u64;
-    let mut pos = start - pre;
     while done < total {
-        let need = rs.input_frames_next();
-        if buf.len() < 2 * need {
-            buf.resize(2 * need, 0.0);
-        }
-        mixer.render(pos, &mut buf[..2 * need])?;
-        pos += need as u64;
-        let input = InterleavedSlice::new(&buf[..2 * need], 2, need).map_err(|e| bad(path, e))?;
-        let res = rs
-            .process(&input, None)
-            .map_err(|e| bad(path, e))?
-            .take_data();
-        let n = res.len() as u64 / 2;
-        let from = skip.min(n);
-        skip -= from;
-        let take = (n - from).min(total - done);
-        if take > 0 {
-            sink.write(&res[2 * from as usize..2 * (from + take) as usize])?;
-        }
-        done += take;
+        let n = (total - done).min(BLOCK as u64) as usize;
+        source.read(&mut buf[..2 * n])?;
+        sink.write(&buf[..2 * n])?;
+        done += n as u64;
         if !progress(done as f32 / total as f32) {
             return Err(Error::Cancelled);
         }
@@ -897,6 +885,167 @@ impl Sink for FlacSink {
     }
 }
 
+/// Encodes with LAME behind an ID3v2.4 tag, then fills in the LAME info frame so players know
+/// the encoder delay and padding.
+struct Mp3Sink {
+    path: PathBuf,
+    out: BufWriter<File>,
+    encoder: mp3lame_encoder::Encoder,
+    buf: Vec<u8>,
+    audio_start: u64,
+}
+
+impl Mp3Sink {
+    fn create(path: &Path, opts: &AudioExportOptions, tags: &Tags) -> Result<Self> {
+        use mp3lame_encoder::{Bitrate, Builder, Quality, VbrMode};
+        let err = |e: &dyn std::fmt::Display| bad(path, format!("MP3 encoder: {e}"));
+        let mut b = Builder::new().ok_or_else(|| bad(path, "MP3 encoder: LAME did not start"))?;
+        b.set_num_channels(2).map_err(|e| err(&e))?;
+        b.set_sample_rate(opts.sample_rate).map_err(|e| err(&e))?;
+        // Otherwise LAME may pick a lower output rate for low bitrates.
+        b.set_output_sample_rate(NonZeroU32::new(opts.sample_rate))
+            .map_err(|e| err(&e))?;
+        b.set_quality(Quality::NearBest).map_err(|e| err(&e))?;
+        if opts.mp3_vbr {
+            let q = match opts.mp3_quality {
+                0 => Quality::Best,
+                1 => Quality::SecondBest,
+                2 => Quality::NearBest,
+                3 => Quality::VeryNice,
+                4 => Quality::Nice,
+                5 => Quality::Good,
+                6 => Quality::Decent,
+                7 => Quality::Ok,
+                8 => Quality::SecondWorst,
+                _ => Quality::Worst,
+            };
+            b.set_vbr_mode(VbrMode::Mtrh).map_err(|e| err(&e))?;
+            b.set_vbr_quality(q).map_err(|e| err(&e))?;
+        } else {
+            let rate = match opts.mp3_bitrate {
+                64 => Bitrate::Kbps64,
+                96 => Bitrate::Kbps96,
+                112 => Bitrate::Kbps112,
+                128 => Bitrate::Kbps128,
+                160 => Bitrate::Kbps160,
+                192 => Bitrate::Kbps192,
+                224 => Bitrate::Kbps224,
+                256 => Bitrate::Kbps256,
+                _ => Bitrate::Kbps320,
+            };
+            b.set_vbr_mode(VbrMode::Off).map_err(|e| err(&e))?;
+            b.set_brate(rate).map_err(|e| err(&e))?;
+        }
+        b.set_to_write_vbr_tag(true).map_err(|e| err(&e))?;
+        let encoder = b.build().map_err(|e| err(&e))?;
+        let mut out = BufWriter::with_capacity(1 << 20, File::create(path).at(path)?);
+        let mut audio_start = 0;
+        if opts.write_id3 {
+            let tag = id3_tag(tags, path)?;
+            out.write_all(&tag).at(path)?;
+            audio_start = tag.len() as u64;
+        }
+        Ok(Self {
+            path: path.to_path_buf(),
+            out,
+            encoder,
+            buf: Vec::new(),
+            audio_start,
+        })
+    }
+}
+
+impl Sink for Mp3Sink {
+    fn write(&mut self, samples: &[f32]) -> Result<()> {
+        self.buf.clear();
+        self.buf
+            .reserve(mp3lame_encoder::max_required_buffer_size(samples.len() / 2));
+        self.encoder
+            .encode_to_vec(mp3lame_encoder::InterleavedPcm(samples), &mut self.buf)
+            .map_err(|e| bad(&self.path, format!("MP3 encoder: {e}")))?;
+        self.out.write_all(&self.buf).at(&self.path)
+    }
+
+    fn finish(mut self: Box<Self>) -> Result<()> {
+        let path = self.path.clone();
+        self.buf.clear();
+        self.buf.reserve(7200);
+        self.encoder
+            .flush_to_vec::<mp3lame_encoder::FlushGap>(&mut self.buf)
+            .map_err(|e| bad(&path, format!("MP3 encoder: {e}")))?;
+        self.out.write_all(&self.buf).at(&path)?;
+        let mut info = Vec::with_capacity(self.encoder.lame_tag_size());
+        // LAME wrote a placeholder of this size as the first frame.
+        if self.encoder.lame_tag_encode_to_vec(&mut info).is_some() {
+            self.out.seek(SeekFrom::Start(self.audio_start)).at(&path)?;
+            self.out.write_all(&info).at(&path)?;
+        }
+        self.out.flush().at(&path)
+    }
+}
+
+/// Encodes with libvorbis (aoTuV) in quality mode; comments and the cover go in the header.
+struct OggSink {
+    path: PathBuf,
+    encoder: vorbis_rs::VorbisEncoder<BufWriter<File>>,
+    planar: [Vec<f32>; 2],
+}
+
+impl OggSink {
+    fn create(path: &Path, opts: &AudioExportOptions, tags: &Tags) -> Result<Self> {
+        use vorbis_rs::{VorbisBitrateManagementStrategy, VorbisEncoderBuilder};
+        let err = |e: &dyn std::fmt::Display| bad(path, format!("Ogg Vorbis encoder: {e}"));
+        let out = BufWriter::with_capacity(1 << 20, File::create(path).at(path)?);
+        let rate = NonZeroU32::new(opts.sample_rate).ok_or_else(|| bad(path, "no sample rate"))?;
+        let mut b = VorbisEncoderBuilder::new(rate, NonZeroU8::new(2).unwrap(), out)
+            .map_err(|e| err(&e))?;
+        b.bitrate_management_strategy(VorbisBitrateManagementStrategy::QualityVbr {
+            target_quality: opts.ogg_quality.clamp(-0.1, 1.0),
+        });
+        if opts.write_vorbis_comments {
+            b.comment_tags(comment_fields(tags)).map_err(|e| err(&e))?;
+        }
+        if let Some((data, img)) = &tags.cover {
+            let block = base64::engine::general_purpose::STANDARD.encode(flac_picture(data, img));
+            b.comment_tag("METADATA_BLOCK_PICTURE", block)
+                .map_err(|e| err(&e))?;
+        }
+        Ok(Self {
+            path: path.to_path_buf(),
+            encoder: b.build().map_err(|e| err(&e))?,
+            planar: [Vec::new(), Vec::new()],
+        })
+    }
+}
+
+impl Sink for OggSink {
+    fn write(&mut self, samples: &[f32]) -> Result<()> {
+        // libvorbis slows down badly on very large blocks.
+        for block in samples.chunks(2 * 4096) {
+            for p in &mut self.planar {
+                p.clear();
+            }
+            for f in block.chunks(2) {
+                self.planar[0].push(f[0]);
+                self.planar[1].push(f[1]);
+            }
+            self.encoder
+                .encode_audio_block(&self.planar)
+                .map_err(|e| bad(&self.path, format!("Ogg Vorbis encoder: {e}")))?;
+        }
+        Ok(())
+    }
+
+    fn finish(self: Box<Self>) -> Result<()> {
+        let path = self.path.clone();
+        let mut out = self
+            .encoder
+            .finish()
+            .map_err(|e| bad(&path, format!("Ogg Vorbis encoder: {e}")))?;
+        out.flush().at(&path)
+    }
+}
+
 fn flac_bytes(c: &impl BitRepr) -> std::result::Result<Vec<u8>, String> {
     let mut sink = ByteSink::new();
     c.write(&mut sink).map_err(|e| e.to_string())?;
@@ -967,12 +1116,13 @@ fn axml(isrc: &str) -> String {
 /// `INFO` list body (the caller wraps it in a `LIST` chunk).
 fn riff_info(tags: &Tags) -> Vec<u8> {
     let track = tags.track.map(|(n, _)| n.to_string()).unwrap_or_default();
-    let fields: [(&[u8; 4], &str); 7] = [
+    let fields: [(&[u8; 4], &str); 8] = [
         (b"INAM", &tags.title),
         (b"IART", &tags.performer),
         (b"IPRD", &tags.album),
         (b"ICMT", &tags.message),
         (b"IGNR", &tags.genre),
+        (b"ICRD", &tags.year),
         (b"ITRK", &track),
         (b"ISFT", SOFTWARE),
     ];
@@ -1004,6 +1154,7 @@ fn id3_tag(tags: &Tags, path: &Path) -> Result<Vec<u8>> {
     set(&mut t, "TCOM", &tags.composer);
     set(&mut t, "TCON", &tags.genre);
     set(&mut t, "TSRC", &tags.isrc);
+    set(&mut t, "TDRC", &tags.year);
     if let Some((n, total)) = tags.track {
         t.set_track(n);
         t.set_total_tracks(total);
@@ -1037,29 +1188,36 @@ fn id3_tag(tags: &Tags, path: &Path) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-fn vorbis_comment(tags: &Tags) -> Vec<u8> {
+/// Vorbis comment fields with a value, shared by FLAC and Ogg Vorbis.
+fn comment_fields(tags: &Tags) -> Vec<(&'static str, String)> {
     let (track, total) = tags
         .track
         .map(|(n, t)| (n.to_string(), t.to_string()))
         .unwrap_or_default();
-    let fields = [
-        ("TITLE", &tags.title),
-        ("ARTIST", &tags.performer),
-        ("ALBUM", &tags.album),
-        ("ALBUMARTIST", &tags.album_performer),
-        ("LYRICIST", &tags.songwriter),
-        ("COMPOSER", &tags.composer),
-        ("ARRANGER", &tags.arranger),
-        ("COMMENT", &tags.message),
-        ("GENRE", &tags.genre),
-        ("ISRC", &tags.isrc),
-        ("TRACKNUMBER", &track),
-        ("TRACKTOTAL", &total),
-        ("BARCODE", &tags.upc),
-    ];
-    let entries: Vec<String> = fields
+    [
+        ("TITLE", tags.title.clone()),
+        ("ARTIST", tags.performer.clone()),
+        ("ALBUM", tags.album.clone()),
+        ("ALBUMARTIST", tags.album_performer.clone()),
+        ("LYRICIST", tags.songwriter.clone()),
+        ("COMPOSER", tags.composer.clone()),
+        ("ARRANGER", tags.arranger.clone()),
+        ("COMMENT", tags.message.clone()),
+        ("GENRE", tags.genre.clone()),
+        ("ISRC", tags.isrc.clone()),
+        ("DATE", tags.year.clone()),
+        ("TRACKNUMBER", track),
+        ("TRACKTOTAL", total),
+        ("BARCODE", tags.upc.clone()),
+    ]
+    .into_iter()
+    .filter(|(_, v)| !v.is_empty())
+    .collect()
+}
+
+fn vorbis_comment(tags: &Tags) -> Vec<u8> {
+    let entries: Vec<String> = comment_fields(tags)
         .iter()
-        .filter(|(_, v)| !v.is_empty())
         .map(|(k, v)| format!("{k}={v}"))
         .collect();
     let mut b = Vec::new();

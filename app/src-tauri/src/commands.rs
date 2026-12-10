@@ -10,11 +10,12 @@ use wyvern_core::audio::analysis::{self, Pause, PeakReport};
 use wyvern_core::ddp::{self, Finding};
 use wyvern_core::export::{self, audio::AudioExportOptions, pqsheet::PqSheetOptions};
 use wyvern_core::import::{self, ImportOptions};
-use wyvern_core::project::{Project, Source};
+use wyvern_core::project::{PROJECT_RATES, Project, Source};
 use wyvern_core::validate::{self, Issue};
 use wyvern_core::{cue, markers};
 
 use crate::engine::Player;
+use crate::updates::{self, UpdateCheck};
 
 pub struct AppState {
     pub player: Player,
@@ -98,6 +99,57 @@ pub async fn import_audio(
         Ok(project)
     })
     .await
+}
+
+/// Sample rate of each file, or `None` where the file cannot be read.
+#[tauri::command]
+pub async fn probe_rates(paths: Vec<PathBuf>) -> Vec<Option<u32>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        paths
+            .iter()
+            .map(|p| {
+                wyvern_core::audio::probe(p)
+                    .ok()
+                    .map(|(i, _)| i.sample_rate)
+            })
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
+}
+
+/// Sets the project rate and converts the audio that is not at it.
+#[tauri::command]
+pub async fn set_project_rate(app: AppHandle, mut project: Project, rate: u32) -> Res<Project> {
+    if !PROJECT_RATES.contains(&rate) {
+        return Err(format!("{rate} Hz is not a supported project rate"));
+    }
+    blocking(&app.clone(), move || {
+        let state = app.state::<AppState>();
+        let label = format!("Converting audio to {} kHz", rate as f64 / 1000.0);
+        let mut report = reporter(&app, &state.cancel, &label);
+        project.settings.sample_rate = rate;
+        import::ensure_converted(&mut project, &cache_dir(&app), &mut report).map_err(err)?;
+        Ok(project)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn check_updates() -> Res<UpdateCheck> {
+    tauri::async_runtime::spawn_blocking(updates::check)
+        .await
+        .map_err(err)
+}
+
+/// Opens a release page in the browser; only Wyvern's own releases on GitHub are allowed.
+#[tauri::command]
+pub fn open_release(app: AppHandle, url: String) -> Res<()> {
+    use tauri_plugin_opener::OpenerExt;
+    if !url.starts_with(updates::RELEASES) {
+        return Err("only Wyvern DDP release pages can be opened".into());
+    }
+    app.opener().open_url(url, None::<&str>).map_err(err)
 }
 
 /// Adds a source without placing it, for replacing a clip's audio.
@@ -509,6 +561,6 @@ pub async fn import_cue(app: AppHandle, path: PathBuf, options: ImportOptions) -
 }
 
 #[tauri::command]
-pub fn wav_markers(path: PathBuf) -> Res<Vec<(u64, String)>> {
-    markers::wav_markers(&path).map_err(err)
+pub fn file_markers(path: PathBuf) -> Res<Vec<(u64, String)>> {
+    markers::file_markers(&path).map_err(err)
 }

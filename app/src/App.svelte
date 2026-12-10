@@ -5,7 +5,8 @@
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { ask, open, save } from "@tauri-apps/plugin-dialog";
   import { api } from "./lib/api";
-  import { app, KEY_ACTIONS } from "./lib/store.svelte";
+  import { exportsApi } from "./lib/exports";
+  import { app, KEY_ACTIONS, type Doc } from "./lib/store.svelte";
   import { SPF } from "./lib/time";
   import TopBar from "./components/TopBar.svelte";
   import DiscStrip from "./components/DiscStrip.svelte";
@@ -24,7 +25,9 @@
   import Exports from "./components/Exports.svelte";
   import FadeEditor from "./components/FadeEditor.svelte";
   import Icon from "./components/Icon.svelte";
-  import type { Verification } from "./lib/types";
+  import Choice from "./components/Choice.svelte";
+  import Updates from "./components/Updates.svelte";
+  import { khz, PROJECT_RATES, type Verification } from "./lib/types";
 
   const AUDIO = ["wav", "wave", "aif", "aiff", "aifc", "flac", "mp3", "ogg", "oga"];
   let timeline: Timeline;
@@ -63,13 +66,75 @@
     }
     if (!paths.length) return;
     try {
-      const p = await api.importAudio(d.snapshot, paths, d.importOptions);
+      const rate = await projectRateFor(d, paths);
+      if (rate == null) return;
+      const markers = await useMarkers(paths);
+      if (markers == null) return;
+      let project = d.snapshot;
+      if (rate !== project.settings.sample_rate) project = await api.setProjectRate(project, rate);
+      const p = await api.importAudio(project, paths, { ...d.importOptions, markers_to_tracks: markers });
       d.replace("Add audio", p);
       timeline?.zoomFit();
       app.notify("ok", `Added ${paths.length} ${paths.length === 1 ? "file" : "files"}.`);
     } catch (e) {
       app.notify("error", String(e));
     }
+  }
+
+  const fileName = (p: string) => p.split(/[\\/]/).pop() ?? p;
+
+  /** Asks, file by file, what to do with audio at another rate than the project; null cancels. */
+  async function projectRateFor(d: Doc, paths: string[]): Promise<number | null> {
+    const rates = await api.probeRates(paths);
+    let rate = d.project.settings.sample_rate;
+    let settled = false;
+    for (const [i, r] of rates.entries()) {
+      if (r == null || r === rate || settled) continue;
+      const others = rates.slice(i + 1).filter((x) => x != null && x !== rate).length;
+      const message = [`${fileName(paths[i])} is at ${khz(r)}, and this project runs at ${khz(rate)}.`];
+      if (PROJECT_RATES.includes(r) && d.project.sources.length)
+        message.push(`Changing the project rate converts the audio already in it to ${khz(r)}. The DDP is always written at 44.1 kHz.`);
+      const a = await app.choose({
+        title: "Different sample rate",
+        message,
+        choices: [
+          ...(PROJECT_RATES.includes(r) ? [{ id: "use", label: `Use ${khz(r)} as the project rate` }] : []),
+          { id: "convert", label: `Convert to ${khz(rate)}`, primary: true },
+        ],
+        check: others ? "Apply to all files in this import" : undefined,
+      });
+      if (!a) return null;
+      if (a.id === "use") rate = r;
+      // After a change of project rate, files at other rates are converted to the new one.
+      settled = a.checked;
+    }
+    return rate;
+  }
+
+  /** Whether markers inside the files start tracks, following the setting; null cancels. */
+  async function useMarkers(paths: string[]): Promise<boolean | null> {
+    const mode = app.settings.markers;
+    if (mode === "never") return false;
+    const found: string[] = [];
+    let count = 0;
+    for (const p of paths.filter((p) => /\.(wav|wave|aif|aiff|aifc)$/i.test(p))) {
+      const marks = await exportsApi.fileMarkers(p).catch(() => []);
+      count += marks.length;
+      for (const [, label] of marks) found.push(`${fileName(p)}: ${label || "Unnamed marker"}`);
+    }
+    if (!count || mode === "always") return count > 0;
+    const a = await app.choose({
+      title: "Markers in the added files",
+      message: [
+        `${count === 1 ? "1 marker was" : `${count} markers were`} found. Each can start a CD track, named after the marker. A marker at the very start of a file names that file's track instead.`,
+      ],
+      list: found,
+      choices: [
+        { id: "ignore", label: "Ignore markers" },
+        { id: "use", label: "Start tracks at markers", primary: true },
+      ],
+    });
+    return a ? a.id === "use" : null;
   }
 
   async function openProject(path?: string) {
@@ -278,6 +343,7 @@
       app.saveSettings();
     },
     shortcuts: () => (app.dialog = "shortcuts"),
+    "check-updates": () => (app.dialog = "updates"),
     "recent-clear": () => {
       app.settings.recent = [];
       api.setRecent([]).catch(() => {});
@@ -292,7 +358,7 @@
 
   // Single-key shortcuts never fire while a field has focus, so typing a title is always safe.
   function onKey(e: KeyboardEvent) {
-    if (typing(e) || app.dialog || e.metaKey || e.ctrlKey) return;
+    if (typing(e) || app.dialog || app.choice || e.metaKey || e.ctrlKey) return;
     if (!doc) return;
     const actions: Record<string, () => void> = {
       play: () => app.toggle(),
@@ -333,12 +399,12 @@
   }
 
   function onCopy(e: ClipboardEvent) {
-    if (typing(e) || app.dialog) return;
+    if (typing(e) || app.dialog || app.choice) return;
     if (timeline?.copyClips()) e.preventDefault();
   }
 
   function onPaste(e: ClipboardEvent) {
-    if (typing(e) || app.dialog) return;
+    if (typing(e) || app.dialog || app.choice) return;
     if (timeline?.pasteClips()) e.preventDefault();
   }
 
@@ -465,6 +531,8 @@
   <ProjectSettings />
 {:else if app.dialog === "shortcuts"}
   <Shortcuts />
+{:else if app.dialog === "updates"}
+  <Updates />
 {:else if app.dialog === "ddp"}
   <WriteDdp onreport={(r) => (report = r)} />
 {:else if app.dialog === "fades" && app.fades}
@@ -477,6 +545,12 @@
 
 {#if report}
   <VerifyReport {...report} onclose={() => (report = null)} />
+{/if}
+
+{#if app.choice}
+  {#key app.choice}
+    <Choice choice={app.choice} />
+  {/key}
 {/if}
 
 <style>

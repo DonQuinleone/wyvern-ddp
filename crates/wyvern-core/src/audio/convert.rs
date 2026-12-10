@@ -1,4 +1,5 @@
-//! Decoding of compressed or non-44.1 kHz audio into a 44.1 kHz float WAV cache file.
+//! Decoding of compressed audio, or audio at another rate than the project, into a float WAV
+//! cache file at the project rate.
 
 use std::fs::File;
 use std::io::{BufWriter, Seek, SeekFrom, Write};
@@ -19,7 +20,6 @@ use symphonia::core::meta::MetadataOptions;
 
 use super::pcm::{PcmLayout, PcmReader};
 use crate::error::IoContext;
-use crate::msf::SAMPLE_RATE;
 use crate::project::{ChannelMap, SourceInfo};
 use crate::{Error, Result};
 
@@ -80,8 +80,9 @@ fn open_symphonia(path: &Path) -> Result<(Box<dyn FormatReader>, Track)> {
     Ok((format, track))
 }
 
-/// Cache file name for a source, stable across runs for the same file contents on disk.
-pub fn cache_path(cache_dir: &Path, source: &Path) -> Result<PathBuf> {
+/// Cache file name for a source converted to `rate`, stable across runs for the same file
+/// contents on disk.
+pub fn cache_path(cache_dir: &Path, source: &Path, rate: u32) -> Result<PathBuf> {
     let meta = std::fs::metadata(source).at(source)?;
     let mtime = meta
         .modified()
@@ -89,13 +90,7 @@ pub fn cache_path(cache_dir: &Path, source: &Path) -> Result<PathBuf> {
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let key = format!(
-        "{}|{}|{}|{}",
-        source.display(),
-        meta.len(),
-        mtime,
-        SAMPLE_RATE
-    );
+    let key = format!("{}|{}|{}|{}", source.display(), meta.len(), mtime, rate);
     let hash: String = Md5::digest(key.as_bytes())[..8]
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -115,15 +110,15 @@ struct FloatWavWriter {
 }
 
 impl FloatWavWriter {
-    fn create(path: &Path) -> Result<Self> {
+    fn create(path: &Path, rate: u32) -> Result<Self> {
         let mut out = BufWriter::new(File::create(path).at(path)?);
         let mut h = Vec::with_capacity(44);
         h.extend_from_slice(b"RIFF\0\0\0\0WAVEfmt ");
         h.extend_from_slice(&16u32.to_le_bytes());
         h.extend_from_slice(&3u16.to_le_bytes());
         h.extend_from_slice(&2u16.to_le_bytes());
-        h.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
-        h.extend_from_slice(&(SAMPLE_RATE * 8).to_le_bytes());
+        h.extend_from_slice(&rate.to_le_bytes());
+        h.extend_from_slice(&(rate * 8).to_le_bytes());
         h.extend_from_slice(&8u16.to_le_bytes());
         h.extend_from_slice(&32u16.to_le_bytes());
         h.extend_from_slice(b"data\0\0\0\0");
@@ -163,7 +158,7 @@ impl FloatWavWriter {
     }
 }
 
-/// Feeds planar stereo blocks at any rate and writes 44.1 kHz output.
+/// Feeds planar stereo blocks at any rate and writes output at the writer's rate.
 struct RateConverter {
     resampler: Option<Async<f32>>,
     pending: [Vec<f32>; 2],
@@ -174,9 +169,9 @@ struct RateConverter {
 }
 
 impl RateConverter {
-    fn new(rate: u32, writer: FloatWavWriter) -> Result<Self> {
-        let ratio = SAMPLE_RATE as f64 / rate as f64;
-        let resampler = if rate == SAMPLE_RATE {
+    fn new(rate: u32, target: u32, writer: FloatWavWriter) -> Result<Self> {
+        let ratio = target as f64 / rate as f64;
+        let resampler = if rate == target {
             None
         } else {
             let params = SincInterpolationParameters {
@@ -266,12 +261,13 @@ impl RateConverter {
     }
 }
 
-/// Converts any readable audio file to a 44.1 kHz stereo float WAV at `dest`.
+/// Converts any readable audio file to a stereo float WAV at `rate` in `dest`.
 /// Returns the number of frames written.
 pub fn convert(
     path: &Path,
     pcm: Option<&PcmLayout>,
     map: ChannelMap,
+    rate: u32,
     dest: &Path,
     progress: &mut dyn FnMut(f32) -> bool,
 ) -> Result<u64> {
@@ -279,7 +275,7 @@ pub fn convert(
         std::fs::create_dir_all(dir).at(dir)?;
     }
     let tmp = dest.with_extension("partial");
-    let result = convert_into(path, pcm, map, &tmp, progress);
+    let result = convert_into(path, pcm, map, rate, &tmp, progress);
     match result {
         Ok(frames) => {
             std::fs::rename(&tmp, dest).at(dest)?;
@@ -314,12 +310,13 @@ fn convert_into(
     path: &Path,
     pcm: Option<&PcmLayout>,
     map: ChannelMap,
+    target: u32,
     tmp: &Path,
     progress: &mut dyn FnMut(f32) -> bool,
 ) -> Result<u64> {
-    let writer = FloatWavWriter::create(tmp)?;
+    let writer = FloatWavWriter::create(tmp, target)?;
     if let Some(layout) = pcm {
-        let mut conv = RateConverter::new(layout.sample_rate, writer)?;
+        let mut conv = RateConverter::new(layout.sample_rate, target, writer)?;
         let mut reader = PcmReader::open(path, layout.clone(), map)?;
         let mut buf = vec![0f32; 2 * 65_536];
         let mut pos = 0;
@@ -346,7 +343,7 @@ fn convert_into(
         // symphonia 0.5 never trimmed encoder delay and padding; keep the decoded length as it was.
         .make_audio_decoder(params, &AudioDecoderOptions::default().gapless(false))
         .map_err(|e| bad(path, e))?;
-    let mut conv = RateConverter::new(rate, writer)?;
+    let mut conv = RateConverter::new(rate, target, writer)?;
     let mut samples: Vec<f32> = Vec::new();
     let mut decoded = 0u64;
     loop {

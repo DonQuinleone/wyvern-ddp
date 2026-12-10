@@ -21,6 +21,7 @@ export interface Album {
   language: number;
   master_id: string;
   cover: string | null;
+  year: string;
 }
 
 export type ChannelMap = "both" | "left" | "right";
@@ -93,6 +94,7 @@ export interface Track {
 }
 
 export interface ProjectSettings {
+  sample_rate: number;
   max_minutes: number;
   max_seconds: number;
   pause_frames: number;
@@ -108,7 +110,12 @@ export interface ProjectSettings {
   column_order: string[];
 }
 
+/** Rates a project can run at; the DDP is always written at 44.1 kHz. */
+export const PROJECT_RATES = [44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000];
+export const khz = (rate: number) => `${rate / 1000} kHz`;
+
 export const defaultProjectSettings = (): ProjectSettings => ({
+  sample_rate: 44100,
   max_minutes: 79,
   max_seconds: 48,
   pause_frames: 150,
@@ -166,6 +173,7 @@ export interface ImportOptions {
   title_case: boolean;
   mono: ChannelMap;
   new_lane_per_file: boolean;
+  markers_to_tracks: boolean;
 }
 
 export interface Meters {
@@ -210,7 +218,7 @@ export const emptyText = (): TextFields => ({
 
 export const emptyProject = (): Project => ({
   format: 1,
-  album: { text: emptyText(), upc: "", genre: null, language: 9, master_id: "", cover: null },
+  album: { text: emptyText(), upc: "", genre: null, language: 9, master_id: "", cover: null, year: "" },
   sources: [],
   lanes: [{ id: 1, name: "1", muted: false }],
   clips: [],

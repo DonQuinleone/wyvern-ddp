@@ -1,6 +1,7 @@
 <script lang="ts">
   import { app } from "../lib/store.svelte";
   import { SPF } from "../lib/time";
+  import { khz } from "../lib/types";
   import Icon from "./Icon.svelte";
 
   const doc = $derived(app.doc);
@@ -35,7 +36,11 @@
   </button>
   <span class="grow"></span>
   {#if doc?.undoLabel && doc.canUndo}<span class="faint">Undo {doc.undoLabel.toLowerCase()}</span>{/if}
-  <span class="faint">44.1 kHz, 16-bit stereo</span>
+  {#if doc && doc.project.settings.sample_rate !== 44100}
+    <span class="faint" title="Playback and exports run at the project rate; the DDP is written at 44.1 kHz, 16-bit">{khz(doc.project.settings.sample_rate)} project, 44.1 kHz DDP</span>
+  {:else}
+    <span class="faint">44.1 kHz, 16-bit stereo</span>
+  {/if}
 </footer>
 
 {#if open && doc && doc.issues.length}
