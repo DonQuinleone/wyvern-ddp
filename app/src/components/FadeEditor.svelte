@@ -126,7 +126,7 @@
 
   function fit() {
     const { a, b } = region;
-    const w = Math.max(b - a, RATE * 0.02);
+    const w = b > a ? Math.max(b - a, RATE * 0.02) : RATE * 2;
     view.spp = Math.max(0.05, (w * 1.7) / Math.max(200, width));
     view.start = (a + b) / 2 - (width / 2) * view.spp;
   }

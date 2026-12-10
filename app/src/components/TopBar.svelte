@@ -113,7 +113,7 @@
     align-items: center;
     gap: 16px;
     height: 56px;
-    padding: 0 12px 0 84px;
+    padding: 0 12px 0 96px;
     background: var(--panel);
     border-bottom: 1px solid var(--line);
   }
