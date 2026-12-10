@@ -104,7 +104,7 @@ impl Mixer {
             }
         }
         Ok(Self {
-            origin: crate::msf::frames_to_samples(project.origin),
+            origin: to_rate(crate::msf::frames_to_samples(project.origin), rate),
             clips,
             readers,
             scratch: Vec::new(),

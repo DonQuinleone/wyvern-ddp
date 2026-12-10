@@ -151,3 +151,33 @@ fn a_source_at_the_wrong_rate_is_refused_rather_than_played_at_the_wrong_speed()
     let dir = tmp.path().join("ddp");
     assert!(write_ddp(&p, &dir, &ddp::WriteOptions::default(), &mut |_| true).is_err());
 }
+
+#[test]
+fn the_second_cd_of_a_96k_project_starts_with_its_own_audio() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = tmp.path().join("a.wav");
+    let b = tmp.path().join("b.wav");
+    write_wav(&a, 96_000, 96_000 * 4);
+    let second = write_wav(&b, 96_000, 96_000 * 4);
+    let mut p = project_at(96_000, &[&a, &b], &tmp.path().join("cache"));
+    p.start_disc_at(1);
+    let disc = p.disc_project(1);
+
+    let out = tmp.path().join("cd2.wav");
+    let opts = AudioExportOptions {
+        sample_rate: 96_000,
+        bit_depth: 24,
+        include_next_pregap: false,
+        ..Default::default()
+    };
+    export_track(&disc, 0, &out, &opts, &mut |_| true).unwrap();
+    let (_, data) = read(&out);
+    let got: Vec<i32> = data
+        .iter()
+        .map(|s| (s * 8_388_608.0) as i32)
+        .skip_while(|v| *v == 0)
+        .take(20_000)
+        .collect();
+    let want: Vec<i32> = second.iter().copied().skip_while(|v| *v == 0).take(20_000).collect();
+    assert_eq!(got, want);
+}
