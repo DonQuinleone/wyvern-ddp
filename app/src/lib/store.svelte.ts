@@ -33,7 +33,36 @@ export interface Settings {
   createdBy: string;
   timeDisplay: "msf" | "clock";
   recent: string[];
+  /** Single-key shortcuts: action id to KeyboardEvent.key. */
+  keys: Record<string, string>;
+  reopen: boolean;
+  session: string[];
 }
+
+export const KEY_ACTIONS: { id: string; label: string; group: string; key: string }[] = [
+  { id: "play", label: "Play or stop", group: "Playback", key: " " },
+  { id: "play-track", label: "Play the selected track from its start", group: "Playback", key: "Enter" },
+  { id: "prev-marker", label: "Previous marker", group: "Playback", key: "ArrowLeft" },
+  { id: "next-marker", label: "Next marker", group: "Playback", key: "ArrowRight" },
+  { id: "go-start", label: "Start of the disc", group: "Playback", key: "Home" },
+  { id: "go-end", label: "End of the disc", group: "Playback", key: "End" },
+  { id: "cycle", label: "Cycle the range set on the ruler", group: "Playback", key: "c" },
+  { id: "transition", label: "Preview the transition into the selected track", group: "Playback", key: "t" },
+  { id: "add-track", label: "Add a track marker at the playhead", group: "Editing", key: "m" },
+  { id: "add-index", label: "Add an index at the playhead", group: "Editing", key: "i" },
+  { id: "slice", label: "Split clips at the playhead", group: "Editing", key: "s" },
+  { id: "delete", label: "Delete the selected clips or track marker", group: "Editing", key: "Delete" },
+  { id: "nudge-left", label: "Nudge selected clips one frame earlier", group: "Editing", key: "," },
+  { id: "nudge-right", label: "Nudge selected clips one frame later", group: "Editing", key: "." },
+  { id: "deselect", label: "Clear the selection", group: "Editing", key: "Escape" },
+  { id: "zoom-in", label: "Zoom in", group: "Timeline", key: "=" },
+  { id: "zoom-out", label: "Zoom out", group: "Timeline", key: "-" },
+  { id: "shortcuts", label: "Show keyboard shortcuts", group: "Timeline", key: "?" },
+];
+
+export const keyName = (k: string) =>
+  ({ " ": "Space", ArrowLeft: "Left", ArrowRight: "Right", ArrowUp: "Up", ArrowDown: "Down", Escape: "Esc", Enter: "Return" })[k] ??
+  (k.length === 1 ? k.toUpperCase() : k);
 
 export const defaultImport = (): ImportOptions => ({
   pause_frames: 150,
@@ -92,6 +121,9 @@ export const defaultSettings = (): Settings => ({
   createdBy: "",
   timeDisplay: "msf",
   recent: [],
+  keys: Object.fromEntries(KEY_ACTIONS.map((a) => [a.id, a.key])),
+  reopen: true,
+  session: [],
 });
 
 const HISTORY = 200;
@@ -269,6 +301,7 @@ class App {
         ...saved,
         import: { ...d.import, ...(saved.import ?? {}) },
         columns: { ...d.columns, ...(saved.columns ?? {}) },
+        keys: { ...d.keys, ...(saved.keys ?? {}) },
       };
     }
     await listen<Progress>("progress", (e) => {
@@ -282,7 +315,14 @@ class App {
     });
     api.setVolume(10 ** (this.settings.volumeDb / 20));
     if (this.settings.device) api.setDevice(this.settings.device);
+    api.setRecent(this.settings.recent).catch(() => {});
     this.newDoc();
+  }
+
+  /** Records which saved projects are open, so they come back on the next start. */
+  rememberSession() {
+    this.settings.session = this.docs.map((d) => d.path).filter((p): p is string => !!p);
+    this.saveSettings();
   }
 
   saveSettings() {
@@ -290,8 +330,8 @@ class App {
   }
 
   resetSettings() {
-    const recent = this.settings.recent;
-    this.settings = { ...defaultSettings(), recent };
+    const { recent, session } = this.settings;
+    this.settings = { ...defaultSettings(), recent, session };
     this.saveSettings();
     api.setVolume(1);
     api.setDevice(null);

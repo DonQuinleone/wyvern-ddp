@@ -5,7 +5,7 @@
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { ask, open, save } from "@tauri-apps/plugin-dialog";
   import { api } from "./lib/api";
-  import { app } from "./lib/store.svelte";
+  import { app, KEY_ACTIONS } from "./lib/store.svelte";
   import { SPF } from "./lib/time";
   import TopBar from "./components/TopBar.svelte";
   import DiscStrip from "./components/DiscStrip.svelte";
@@ -82,7 +82,25 @@
 
   function remember(path: string) {
     app.settings.recent = [path, ...app.settings.recent.filter((r) => r !== path)].slice(0, 10);
-    app.saveSettings();
+    api.setRecent(app.settings.recent).catch(() => {});
+    app.rememberSession();
+  }
+
+  async function openRecent(i: number) {
+    const path = app.settings.recent[i];
+    if (!path) return;
+    if (!(await api.pathExists(path))) {
+      app.settings.recent = app.settings.recent.filter((r) => r !== path);
+      api.setRecent(app.settings.recent).catch(() => {});
+      app.saveSettings();
+      return app.notify("error", `${path} is no longer there, so it was removed from the recent list.`);
+    }
+    openProject(path);
+  }
+
+  async function restoreSession() {
+    if (!app.settings.reopen) return;
+    for (const path of app.settings.session) if (await api.pathExists(path)) await openProject(path);
   }
 
   async function saveProject(as = false): Promise<boolean> {
@@ -120,6 +138,7 @@
       }
     }
     app.closeDoc(i);
+    app.rememberSession();
   }
 
   async function openDdp() {
@@ -219,9 +238,14 @@
       app.saveSettings();
     },
     shortcuts: () => (app.dialog = "shortcuts"),
+    "recent-clear": () => {
+      app.settings.recent = [];
+      api.setRecent([]).catch(() => {});
+      app.saveSettings();
+    },
   };
 
-  function typing(e: KeyboardEvent) {
+  function typing(e: Event) {
     const t = e.target as HTMLElement;
     return t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName);
   }
@@ -230,32 +254,48 @@
   function onKey(e: KeyboardEvent) {
     if (typing(e) || app.dialog || e.metaKey || e.ctrlKey) return;
     if (!doc) return;
-    const k = e.key;
-    const map: Record<string, () => void> = {
-      " ": () => app.toggle(),
-      Enter: () => app.play(doc.selection.kind === "track" ? doc.project.tracks[doc.selection.index].start * SPF : 0),
-      ArrowLeft: prevMarker,
-      ArrowRight: nextMarker,
-      Home: () => app.seek(0),
-      End: () => app.seek(doc.project.end * SPF),
-      m: () => timeline.addTrackAt(Math.round(doc.playhead / SPF)),
-      i: () => timeline.addIndexAt(Math.round(doc.playhead / SPF)),
-      c: () => (doc.cycle = !doc.cycle),
-      t: commands.transition,
-      s: commands.slice,
-      "+": commands["zoom-in"],
-      "=": commands["zoom-in"],
-      "-": commands["zoom-out"],
-      Delete: deleteSelection,
-      Backspace: deleteSelection,
-      Escape: () => (doc.selection = { kind: "none" }),
-      "?": () => (app.dialog = "shortcuts"),
+    const actions: Record<string, () => void> = {
+      play: () => app.toggle(),
+      "play-track": () => app.play(doc.selection.kind === "track" ? doc.project.tracks[doc.selection.index].start * SPF : 0),
+      "prev-marker": prevMarker,
+      "next-marker": nextMarker,
+      "go-start": () => app.seek(0),
+      "go-end": () => app.seek(doc.project.end * SPF),
+      cycle: commands.cycle,
+      transition: commands.transition,
+      "add-track": () => timeline.addTrackAt(Math.round(doc.playhead / SPF)),
+      "add-index": () => timeline.addIndexAt(Math.round(doc.playhead / SPF)),
+      slice: commands.slice,
+      delete: deleteSelection,
+      "nudge-left": () => timeline.nudge(e.shiftKey ? -75 : -1),
+      "nudge-right": () => timeline.nudge(e.shiftKey ? 75 : 1),
+      deselect: () => (doc.selection = { kind: "none" }),
+      "zoom-in": commands["zoom-in"],
+      "zoom-out": commands["zoom-out"],
+      shortcuts: commands.shortcuts,
     };
-    const f = map[k.length === 1 ? k.toLowerCase() : k] ?? map[k];
+    const norm = (k: string) => (k.length === 1 ? k.toLowerCase() : k);
+    const keys = app.settings.keys;
+    let id = KEY_ACTIONS.find((a) => norm(keys[a.id] ?? "") === norm(e.key))?.id;
+    // Fixed aliases for keys that share a key cap with a default.
+    if (!id && e.key === "Backspace" && keys.delete === "Delete") id = "delete";
+    if (!id && e.key === "+" && keys["zoom-in"] === "=") id = "zoom-in";
+    if (!id && (e.key === "<" || e.key === ">")) id = e.key === "<" ? "nudge-left" : "nudge-right";
+    const f = id && actions[id];
     if (f) {
       e.preventDefault();
       f();
     }
+  }
+
+  function onCopy(e: ClipboardEvent) {
+    if (typing(e) || app.dialog) return;
+    if (timeline?.copyClips()) e.preventDefault();
+  }
+
+  function onPaste(e: ClipboardEvent) {
+    if (typing(e) || app.dialog) return;
+    if (timeline?.pasteClips()) e.preventDefault();
   }
 
   function startResize(e: PointerEvent) {
@@ -274,9 +314,12 @@
   }
 
   onMount(() => {
-    app.init();
+    app.init().then(restoreSession);
     const offs: (() => void)[] = [];
-    listen<string>("menu", (e) => commands[e.payload]?.()).then((f) => offs.push(f));
+    listen<string>("menu", (e) => {
+      if (e.payload.startsWith("recent:")) openRecent(Number(e.payload.slice(7)));
+      else commands[e.payload]?.();
+    }).then((f) => offs.push(f));
     getCurrentWebview()
       .onDragDropEvent((e) => {
         const t = e.payload.type;
@@ -313,7 +356,7 @@
   });
 </script>
 
-<svelte:window onkeydown={onKey} />
+<svelte:window onkeydown={onKey} oncopy={onCopy} onpaste={onPaste} />
 
 <div class="shell">
   <TopBar onprev={prevMarker} onnext={nextMarker} />

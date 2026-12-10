@@ -2,7 +2,7 @@
   import { ask, open } from "@tauri-apps/plugin-dialog";
   import { onMount } from "svelte";
   import { api } from "../lib/api";
-  import { app, COLUMNS } from "../lib/store.svelte";
+  import { app, COLUMNS, KEY_ACTIONS, keyName } from "../lib/store.svelte";
   import { msf } from "../lib/time";
   import Dialog from "./Dialog.svelte";
 
@@ -15,7 +15,31 @@
     ["playback", "Playback"],
     ["ddp", "DDP and PQ sheet"],
     ["table", "Track table"],
+    ["keys", "Shortcuts"],
   ];
+
+  let capturing = $state<string | null>(null);
+
+  // Captures the next key press for an action; Escape cancels, and a key already in use moves to this action.
+  function capture(e: KeyboardEvent) {
+    if (!capturing) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === "Escape" || ["Shift", "Alt", "Meta", "Control"].includes(e.key)) {
+      if (e.key === "Escape") capturing = null;
+      return;
+    }
+    const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+    for (const [id, k] of Object.entries(s.keys)) if (k === key && id !== capturing) s.keys[id] = "";
+    s.keys[capturing] = key;
+    capturing = null;
+    save();
+  }
+
+  function resetKeys() {
+    s.keys = Object.fromEntries(KEY_ACTIONS.map((a) => [a.id, a.key]));
+    save();
+  }
 
   onMount(async () => {
     devices = await api.devices().catch(() => []);
@@ -36,6 +60,8 @@
     }
   }
 </script>
+
+<svelte:window onkeydowncapture={capture} />
 
 <Dialog title="Settings" wide onclose={() => (app.dialog = null)}>
   <div class="layout">
@@ -70,6 +96,8 @@
         <label class="check"><input type="checkbox" bind:checked={s.snapToFrames} onchange={save} /> Snap edits to CD frames (1/75 s)</label>
         <label class="check"><input type="checkbox" bind:checked={s.snapToEdges} onchange={save} /> Snap to clip edges, markers and the playhead</label>
         <label class="check"><input type="checkbox" bind:checked={s.ripple} onchange={save} /> Moving or trimming a clip moves the clips after it</label>
+        <h4>Projects</h4>
+        <label class="check"><input type="checkbox" bind:checked={s.reopen} onchange={save} /> Reopen the projects that were open when Wyvern last closed</label>
       {:else if tab === "import"}
         <p class="note">How new audio files are laid out on the disc. Times are in CD frames; 75 frames make a second.</p>
         <label class="row">Pause between tracks <span class="pair"><input type="number" value={s.import.pause_frames} onchange={(e) => { s.import.pause_frames = num(e); save(); }} /> frames ({msf(s.import.pause_frames)})</span></label>
@@ -124,6 +152,17 @@
         {#each COLUMNS as c (c.key)}
           <label class="check"><input type="checkbox" bind:checked={s.columns[c.key]} disabled={c.key === "title"} onchange={save} /> {c.label}</label>
         {/each}
+      {:else if tab === "keys"}
+        <p class="note">Click a shortcut, then press the key to use. Shortcuts with ⌘ are set in the menus. Single keys never fire while you are typing in a field.</p>
+        <div class="keys">
+          {#each KEY_ACTIONS as a (a.id)}
+            <span>{a.label}</span>
+            <button class="key" class:capturing={capturing === a.id} onclick={() => (capturing = capturing === a.id ? null : a.id)}>
+              {capturing === a.id ? "Press a key…" : s.keys[a.id] ? keyName(s.keys[a.id]) : "None"}
+            </button>
+          {/each}
+        </div>
+        <button class="ghost" onclick={resetKeys}>Restore default shortcuts</button>
       {/if}
     </div>
   </div>
@@ -135,6 +174,23 @@
 </Dialog>
 
 <style>
+  .keys {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 6px 16px;
+    align-items: center;
+    margin-bottom: 12px;
+    font-size: 12.5px;
+  }
+  .key {
+    min-width: 110px;
+    font-family: var(--mono);
+    font-size: 12px;
+  }
+  .key.capturing {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
   .layout {
     display: grid;
     grid-template-columns: 170px 1fr;

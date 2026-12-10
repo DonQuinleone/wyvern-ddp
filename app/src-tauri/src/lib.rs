@@ -6,7 +6,36 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use tauri::menu::{AboutMetadata, Menu, MenuItem, PredefinedMenuItem, Submenu};
-use tauri::{AppHandle, Emitter, Manager, Wry};
+use tauri::{AppHandle, Emitter, Manager, State, Wry};
+
+struct RecentMenu(Submenu<Wry>);
+
+/// Rebuilds File > Open Recent; menu ids are `recent:<index into paths>`.
+#[tauri::command]
+fn set_recent(app: AppHandle, menu: State<RecentMenu>, paths: Vec<String>) -> Result<(), String> {
+    let m = &menu.0;
+    let e = |e: tauri::Error| e.to_string();
+    while !m.items().map_err(e)?.is_empty() {
+        m.remove_at(0).map_err(e)?;
+    }
+    if paths.is_empty() {
+        m.append(&MenuItem::new(&app, "No Recent Projects", false, None::<&str>).map_err(e)?)
+            .map_err(e)?;
+        return Ok(());
+    }
+    for (i, p) in paths.iter().enumerate() {
+        let name = std::path::Path::new(p)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| p.clone());
+        m.append(&item(&app, &format!("recent:{i}"), &name, None).map_err(e)?)
+            .map_err(e)?;
+    }
+    m.append(&PredefinedMenuItem::separator(&app).map_err(e)?)
+        .map_err(e)?;
+    m.append(&item(&app, "recent-clear", "Clear Menu", None).map_err(e)?)
+        .map_err(e)
+}
 
 fn item(
     app: &AppHandle,
@@ -17,7 +46,8 @@ fn item(
     MenuItem::with_id(app, id, label, true, accel)
 }
 
-fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
+fn build_menu(app: &AppHandle) -> tauri::Result<(Menu<Wry>, Submenu<Wry>)> {
+    let recent = Submenu::new(app, "Open Recent", true)?;
     let sep = || PredefinedMenuItem::separator(app);
     let about = AboutMetadata {
         name: Some("Wyvern DDP".into()),
@@ -49,6 +79,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         &[
             &item(app, "new", "New Project", Some("CmdOrCtrl+N"))?,
             &item(app, "open", "Open Project…", Some("CmdOrCtrl+O"))?,
+            &recent,
             &item(app, "close", "Close Project", Some("CmdOrCtrl+W"))?,
             &sep()?,
             &item(app, "save", "Save", Some("CmdOrCtrl+S"))?,
@@ -157,10 +188,11 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
             Some("CmdOrCtrl+/"),
         )?],
     )?;
-    Menu::with_items(
+    let menu = Menu::with_items(
         app,
         &[&app_menu, &file, &edit, &play, &view, &window, &help],
-    )
+    )?;
+    Ok((menu, recent))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -175,7 +207,9 @@ pub fn run() {
                 cancel: Arc::new(AtomicBool::new(false)),
                 waveforms: Mutex::new(HashMap::new()),
             });
-            app.set_menu(build_menu(&handle)?)?;
+            let (menu, recent) = build_menu(&handle)?;
+            app.set_menu(menu)?;
+            app.manage(RecentMenu(recent));
             app.on_menu_event(move |app, event| {
                 let _ = app.emit("menu", event.id().0.as_str());
             });
@@ -221,6 +255,7 @@ pub fn run() {
             commands::backup_project,
             commands::import_cue,
             commands::wav_markers,
+            set_recent,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Wyvern DDP");

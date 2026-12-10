@@ -5,6 +5,7 @@ export const api = {
   importAudio: (project: Project, paths: string[], options: ImportOptions) =>
     invoke<Project>("import_audio", { project, paths, options }),
   loadSource: (project: Project, path: string) => invoke<[Project, number]>("load_source", { project, path }),
+  setRecent: (paths: string[]) => invoke<void>("set_recent", { paths }),
   openProject: (path: string) => invoke<Project>("open_project", { path }),
   saveProject: (path: string, project: Project) => invoke<void>("save_project", { path, project }),
   validate: (project: Project, maxFrames: number) =>

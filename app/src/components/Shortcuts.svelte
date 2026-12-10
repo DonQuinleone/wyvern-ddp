@@ -1,23 +1,32 @@
 <script lang="ts">
-  import { app } from "../lib/store.svelte";
+  import { app, KEY_ACTIONS, keyName } from "../lib/store.svelte";
   import Dialog from "./Dialog.svelte";
 
-  const GROUPS: [string, [string, string][]][] = [
-    ["Playback", [["Space", "Play or stop"], ["Return", "Play the selected track from its start"], ["Left / Right", "Previous or next marker"], ["Home / End", "Start or end of the disc"], ["C", "Cycle the range set on the ruler"], ["T", "Preview the transition into the selected track"]]],
-    ["Editing", [["M", "Add a track marker at the playhead"], ["I", "Add an index at the playhead"], ["S", "Split clips at the playhead"], ["Delete", "Delete the selected clips or track marker"], ["Esc", "Clear the selection"], ["⌘Z / ⇧⌘Z", "Undo or redo"], ["⌘A", "Select every clip"]]],
-    ["Timeline", [["+ / -", "Zoom in or out"], ["⌘0", "Zoom to fit"], ["⌘ + scroll", "Zoom around the pointer"], ["Shift + scroll", "Scroll sideways"], ["Drag on the ruler", "Set the cycle range"], ["Alt + drag a track marker", "Move it without its pause"], ["Double-click the marker strip", "Add a track"]]],
-    ["Projects", [["⌘N / ⌘O / ⌘S", "New, open or save"], ["⌘I", "Add audio files"], ["⇧⌘D", "Write a DDP image"], ["⇧⌘E", "Export tracks"], ["⌘,", "Settings"]]],
-  ];
+  const FIXED: Record<string, [string, string][]> = {
+    Editing: [["Shift + nudge", "Nudge by one second"], ["⌘C / ⌘V", "Copy selected clips, paste at the playhead"], ["⌘Z / ⇧⌘Z", "Undo or redo"], ["⌘A", "Select every clip"]],
+    Timeline: [["⌘0", "Zoom to fit"], ["⌘ + scroll", "Zoom around the pointer"], ["Shift + scroll", "Scroll sideways"], ["Drag on the ruler", "Set the cycle range"], ["Alt + drag a track marker", "Move it without its pause"], ["Double-click the marker strip", "Add a track"]],
+    Projects: [["⌘N / ⌘O / ⌘S", "New, open or save"], ["⌘I", "Add audio files"], ["⇧⌘D", "Write a DDP image"], ["⇧⌘E", "Export tracks"], ["⌘,", "Settings"]],
+  };
+
+  const GROUPS = $derived(
+    ["Playback", "Editing", "Timeline", "Projects"].map((g): [string, [string, string][]] => [
+      g,
+      [
+        ...KEY_ACTIONS.filter((a) => a.group === g && app.settings.keys[a.id]).map((a): [string, string] => [keyName(app.settings.keys[a.id]), a.label]),
+        ...(FIXED[g] ?? []),
+      ],
+    ]),
+  );
 </script>
 
 <Dialog title="Keyboard shortcuts" wide onclose={() => (app.dialog = null)}>
-  <p class="note">Single-key shortcuts are ignored while you are typing in a field.</p>
+  <p class="note">Single-key shortcuts are ignored while you are typing in a field. Change them in Settings, Shortcuts.</p>
   <div class="cols">
     {#each GROUPS as [g, rows] (g)}
       <section>
         <h4>{g}</h4>
         <dl>
-          {#each rows as [k, d] (k)}<dt><kbd>{k}</kbd></dt><dd>{d}</dd>{/each}
+          {#each rows as [k, d] (d)}<dt><kbd>{k}</kbd></dt><dd>{d}</dd>{/each}
         </dl>
       </section>
     {/each}

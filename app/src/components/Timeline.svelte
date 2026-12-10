@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { open } from "@tauri-apps/plugin-dialog";
+  import { revealItemInDir } from "@tauri-apps/plugin-opener";
   import { api } from "../lib/api";
   import { app } from "../lib/store.svelte";
   import { msf, SPF, RATE } from "../lib/time";
@@ -729,9 +731,14 @@
       items = [
         { label: "Split at playhead", disabled: !(d.playhead > c.position && d.playhead < c.position + c.length), action: () => splitAt([d.playhead]) },
         { label: c.muted ? "Unmute clip" : "Mute clip", action: () => d.edit("Mute clip", (p) => (p.clips.find((k) => k.id === c.id)!.muted = !c.muted)) },
+        { label: "Reset gain and fades", action: () => resetLevel([c.id]) },
         { label: "Normalise…", action: () => (app.dialog = "normalize") },
         { sep: true },
+        { label: "Replace audio file…", action: () => replaceFile(c.id) },
+        { label: "Show in Finder", action: () => revealItemInDir(d.project.sources.find((s) => s.id === c.source)!.path).catch((e) => app.notify("error", String(e))) },
+        { sep: true },
         { label: "Delete clip", action: () => deleteClips([c.id]) },
+        { label: "Delete clip and close the gap", action: () => deleteClips([c.id], true) },
       ];
     } else {
       items = [
@@ -767,13 +774,110 @@
     doc.selection = { kind: "none" };
   }
 
-  export function deleteClips(ids: number[]) {
+  export function deleteClips(ids: number[], closeGap = false) {
     if (!doc) return;
     doc.edit("Delete clip", (p) => {
+      if (closeGap) {
+        // The span runs from the end of the previous clip on the lane, so the deleted clip's own
+        // pause and track marker go with it and the following tracks keep their spacing.
+        const gone = p.clips.filter((c) => ids.includes(c.id)).sort((a, b) => b.position - a.position);
+        for (const g of gone) {
+          const before = p.clips.filter((c) => c.lane === g.lane && c.id !== g.id && c.position + c.length <= g.position);
+          const from = before.length ? Math.max(...before.map((c) => c.position + c.length)) : g.position;
+          const to = g.position + g.length;
+          const f0 = Math.ceil(from / SPF);
+          const f1 = Math.round(to / SPF);
+          const by = f1 - f0;
+          const inside = (f: number) => f >= f0 && f < f1;
+          const kept = p.tracks.filter((t, i) => i === 0 || !inside(t.start));
+          if (kept.length) p.tracks = kept;
+          for (const t of p.tracks) t.indexes = t.indexes.filter((x) => !inside(x));
+          for (const c of p.clips) if (c.lane === g.lane && c.position >= to) c.position -= by * SPF;
+          for (const t of p.tracks) {
+            if (t.start >= f1) t.start -= by;
+            if (t.pregap != null && t.pregap >= f1) t.pregap -= by;
+            t.indexes = t.indexes.map((x) => (x >= f1 ? x - by : x));
+          }
+          if (p.end >= f1) p.end -= by;
+        }
+      }
       p.clips = p.clips.filter((c) => !ids.includes(c.id));
       p.sources = p.sources.filter((s) => p.clips.some((c) => c.source === s.id));
     });
     doc.selection = { kind: "none" };
+  }
+
+  export function resetLevel(ids: number[]) {
+    doc?.edit("Reset level", (p) => {
+      for (const c of p.clips) {
+        if (!ids.includes(c.id)) continue;
+        c.gain_db = 0;
+        c.fade_in.length = 0;
+        c.fade_out.length = 0;
+      }
+    });
+  }
+
+  /** Moves the selected clips by a number of CD frames, keeping them on the disc. */
+  export function nudge(frames: number) {
+    if (!doc || doc.selection.kind !== "clips") return;
+    const ids = doc.selection.ids;
+    const first = Math.min(...doc.project.clips.filter((c) => ids.includes(c.id)).map((c) => c.position));
+    const delta = Math.max(-first, frames * SPF);
+    if (!delta) return;
+    doc.edit("Nudge clip", (p) => {
+      for (const c of p.clips) if (ids.includes(c.id)) c.position += delta;
+    });
+  }
+
+  let clipboard: Clip[] = [];
+
+  export function copyClips() {
+    if (!doc || doc.selection.kind !== "clips") return false;
+    const ids = doc.selection.ids;
+    clipboard = doc.project.clips.filter((c) => ids.includes(c.id)).map((c) => $state.snapshot(c) as Clip);
+    return clipboard.length > 0;
+  }
+
+  /** Pastes copied clips at the playhead, keeping their spacing and lanes. */
+  export function pasteClips() {
+    if (!doc || !clipboard.length) return false;
+    const first = Math.min(...clipboard.map((c) => c.position));
+    const at = Math.round(doc.playhead / SPF) * SPF;
+    const fresh: number[] = [];
+    doc.edit("Paste clips", (p) => {
+      for (const c of clipboard) {
+        if (!p.sources.some((s) => s.id === c.source)) continue;
+        const k = structuredClone(c);
+        k.id = p.next_id++;
+        k.position = at + (c.position - first);
+        if (!p.lanes.some((l) => l.id === k.lane)) k.lane = p.lanes[0].id;
+        p.clips.push(k);
+        fresh.push(k.id);
+      }
+    });
+    doc.selection = { kind: "clips", ids: fresh };
+    return fresh.length > 0;
+  }
+
+  async function replaceFile(id: number) {
+    if (!doc) return;
+    const picked = await open({ filters: [{ name: "Audio", extensions: ["wav", "wave", "aif", "aiff", "aifc", "flac", "mp3", "ogg", "oga"] }] });
+    if (!picked) return;
+    const d = doc;
+    try {
+      const [p, src] = await api.loadSource(d.snapshot, picked as string);
+      const c = p.clips.find((k) => k.id === id)!;
+      const s = p.sources.find((k) => k.id === src)!;
+      c.source = src;
+      c.offset = Math.min(c.offset, Math.max(0, s.length - SPF));
+      c.length = Math.max(SPF, Math.min(c.length, s.length - c.offset));
+      c.name = (picked as string).split(/[\\/]/).pop()!;
+      p.sources = p.sources.filter((k) => p.clips.some((cl) => cl.source === k.id));
+      d.replace("Replace audio file", p);
+    } catch (e) {
+      app.notify("error", `Could not replace the file: ${e}`);
+    }
   }
 
   /** Splits every clip under the given sample positions. */
