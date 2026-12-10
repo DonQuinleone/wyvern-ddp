@@ -14,4 +14,4 @@ wyvern-core.workspace = true
 anyhow.workspace = true
 clap = { version = "4", features = ["derive"] }
 serde_json.workspace = true
-dirs = "6"
+dirs = "7"

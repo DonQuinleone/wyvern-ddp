@@ -5,16 +5,17 @@ use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use md5::{Digest, Md5};
+use rubato::audioadapter_buffers::direct::SequentialSliceOfVecs;
 use rubato::{
-    Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
+    Async, FixedAsync, Indexing, Resampler, SincInterpolationParameters, SincInterpolationType,
+    WindowFunction,
 };
-use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::{CODEC_TYPE_NULL, DecoderOptions};
+use symphonia::core::codecs::audio::{AudioCodecParameters, AudioDecoderOptions};
 use symphonia::core::errors::Error as SymError;
-use symphonia::core::formats::FormatOptions;
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::{FormatOptions, FormatReader, Track, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
-use symphonia::core::probe::Hint;
 
 use super::pcm::{PcmLayout, PcmReader};
 use crate::error::IoContext;
@@ -33,7 +34,7 @@ fn bad(path: &Path, reason: impl ToString) -> Error {
 pub fn probe_compressed(path: &Path) -> Result<SourceInfo> {
     let (format, track) = open_symphonia(path)?;
     drop(format);
-    let p = &track.codec_params;
+    let p = audio_params(path, &track)?;
     Ok(SourceInfo {
         format: path
             .extension()
@@ -42,38 +43,38 @@ pub fn probe_compressed(path: &Path) -> Result<SourceInfo> {
         sample_rate: p
             .sample_rate
             .ok_or_else(|| bad(path, "unknown sample rate"))?,
-        channels: p.channels.map(|c| c.count() as u16).unwrap_or(2),
+        channels: p.channels.as_ref().map(|c| c.count() as u16).unwrap_or(2),
         bits: p.bits_per_sample.unwrap_or(16) as u16,
         float: false,
-        frames: p.n_frames.unwrap_or(0),
+        frames: track.num_frames.unwrap_or(0),
     })
 }
 
-fn open_symphonia(
-    path: &Path,
-) -> Result<(
-    Box<dyn symphonia::core::formats::FormatReader>,
-    symphonia::core::formats::Track,
-)> {
+fn audio_params<'a>(path: &Path, track: &'a Track) -> Result<&'a AudioCodecParameters> {
+    track
+        .codec_params
+        .as_ref()
+        .and_then(|p| p.audio())
+        .ok_or_else(|| bad(path, "no audio stream"))
+}
+
+fn open_symphonia(path: &Path) -> Result<(Box<dyn FormatReader>, Track)> {
     let file = File::open(path).at(path)?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
         hint.with_extension(ext);
     }
-    let probed = symphonia::default::get_probe()
-        .format(
+    let format = symphonia::default::get_probe()
+        .probe(
             &hint,
             mss,
-            &FormatOptions::default(),
-            &MetadataOptions::default(),
+            FormatOptions::default(),
+            MetadataOptions::default(),
         )
         .map_err(|e| bad(path, e))?;
-    let format = probed.format;
     let track = format
-        .tracks()
-        .iter()
-        .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
+        .first_track_known_codec(TrackType::Audio)
         .cloned()
         .ok_or_else(|| bad(path, "no audio stream"))?;
     Ok((format, track))
@@ -164,7 +165,7 @@ impl FloatWavWriter {
 
 /// Feeds planar stereo blocks at any rate and writes 44.1 kHz output.
 struct RateConverter {
-    resampler: Option<SincFixedIn<f32>>,
+    resampler: Option<Async<f32>>,
     pending: [Vec<f32>; 2],
     ratio: f64,
     input_frames: u64,
@@ -180,13 +181,13 @@ impl RateConverter {
         } else {
             let params = SincInterpolationParameters {
                 sinc_len: 256,
-                f_cutoff: 0.95,
+                f_cutoff: Some(0.95),
                 interpolation: SincInterpolationType::Cubic,
                 oversampling_factor: 256,
                 window: WindowFunction::BlackmanHarris2,
             };
             Some(
-                SincFixedIn::<f32>::new(ratio, 1.0, params, 4096, 2)
+                Async::<f32>::new_sinc(ratio, 1.0, &params, 4096, 2, FixedAsync::Input)
                     .map_err(|e| bad(&writer.path, e))?,
             )
         };
@@ -227,15 +228,15 @@ impl RateConverter {
             if self.pending[0].len() < need {
                 return Ok(());
             }
-            let input: Vec<Vec<f32>> = self
-                .pending
-                .iter_mut()
-                .map(|p| p.drain(..need).collect())
-                .collect();
+            let input = SequentialSliceOfVecs::new(&self.pending, 2, need)
+                .map_err(|e| bad(&self.writer.path, e))?;
             let out = rs
                 .process(&input, None)
                 .map_err(|e| bad(&self.writer.path, e))?;
-            let [ol, or]: [Vec<f32>; 2] = out.try_into().unwrap();
+            for p in &mut self.pending {
+                p.drain(..need);
+            }
+            let (ol, or) = split(&out.take_data(), 2, ChannelMap::Both);
             self.emit(ol, or, None)?;
         }
     }
@@ -244,17 +245,17 @@ impl RateConverter {
         if self.resampler.is_some() {
             let total = (self.input_frames as f64 * self.ratio).round() as u64;
             let rest: Vec<Vec<f32>> = self.pending.iter_mut().map(std::mem::take).collect();
-            let mut first = true;
+            let input = SequentialSliceOfVecs::new(&rest, 2, rest[0].len())
+                .map_err(|e| bad(&self.writer.path, e))?;
+            // The leftover input goes in first, then silence to flush the filter.
+            let mut indexing = Indexing::new().partial_len(rest[0].len());
             while self.writer.frames < total {
                 let rs = self.resampler.as_mut().unwrap();
-                let out = if first {
-                    rs.process_partial(Some(&rest), None)
-                } else {
-                    rs.process_partial(None::<&[Vec<f32>]>, None)
-                }
-                .map_err(|e| bad(&self.writer.path, e))?;
-                first = false;
-                let [ol, or]: [Vec<f32>; 2] = out.try_into().unwrap();
+                let out = rs
+                    .process(&input, Some(&indexing))
+                    .map_err(|e| bad(&self.writer.path, e))?;
+                indexing.partial_len = Some(0);
+                let (ol, or) = split(&out.take_data(), 2, ChannelMap::Both);
                 if ol.is_empty() && self.to_skip == 0 {
                     break;
                 }
@@ -336,25 +337,27 @@ fn convert_into(
     }
 
     let (mut format, track) = open_symphonia(path)?;
-    let rate = track
-        .codec_params
+    let params = audio_params(path, &track)?;
+    let rate = params
         .sample_rate
         .ok_or_else(|| bad(path, "unknown sample rate"))?;
-    let total = track.codec_params.n_frames.unwrap_or(0);
+    let total = track.num_frames.unwrap_or(0);
     let mut decoder = symphonia::default::get_codecs()
-        .make(&track.codec_params, &DecoderOptions::default())
+        // symphonia 0.5 never trimmed encoder delay and padding; keep the decoded length as it was.
+        .make_audio_decoder(params, &AudioDecoderOptions::default().gapless(false))
         .map_err(|e| bad(path, e))?;
     let mut conv = RateConverter::new(rate, writer)?;
-    let mut sample_buf: Option<SampleBuffer<f32>> = None;
+    let mut samples: Vec<f32> = Vec::new();
     let mut decoded = 0u64;
     loop {
         let packet = match format.next_packet() {
-            Ok(p) => p,
+            Ok(Some(p)) => p,
+            Ok(None) => break,
             Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
             Err(SymError::ResetRequired) => break,
             Err(e) => return Err(bad(path, e)),
         };
-        if packet.track_id() != track.id {
+        if packet.track_id != track.id {
             continue;
         }
         let audio = match decoder.decode(&packet) {
@@ -362,14 +365,8 @@ fn convert_into(
             Err(SymError::DecodeError(_)) => continue,
             Err(e) => return Err(bad(path, e)),
         };
-        let spec = *audio.spec();
-        let buf =
-            sample_buf.get_or_insert_with(|| SampleBuffer::new(audio.capacity() as u64, spec));
-        if buf.capacity() < audio.capacity() * spec.channels.count() {
-            *buf = SampleBuffer::new(audio.capacity() as u64, spec);
-        }
-        buf.copy_interleaved_ref(audio);
-        let (l, r) = split(buf.samples(), spec.channels.count(), map);
+        audio.copy_to_vec_interleaved(&mut samples);
+        let (l, r) = split(&samples, audio.spec().channels().count(), map);
         decoded += l.len() as u64;
         conv.push(&l, &r)?;
         if total > 0 && !progress(decoded as f32 / total as f32) {

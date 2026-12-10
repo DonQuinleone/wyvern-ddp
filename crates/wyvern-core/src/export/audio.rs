@@ -10,8 +10,10 @@ use flacenc::bitsink::ByteSink;
 use flacenc::component::{BitRepr, StreamInfo};
 use flacenc::error::{Verified, Verify};
 use flacenc::source::{Context, Fill, FrameBuf};
+use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{
-    Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
+    Async, FixedAsync, Resampler, SincInterpolationParameters, SincInterpolationType,
+    WindowFunction,
 };
 use serde::{Deserialize, Serialize};
 
@@ -501,20 +503,25 @@ fn render(
     let total = len * rate as u64 / SAMPLE_RATE as u64;
     let params = SincInterpolationParameters {
         sinc_len: 256,
-        f_cutoff: 0.95,
+        f_cutoff: Some(0.95),
         interpolation: SincInterpolationType::Cubic,
         oversampling_factor: 256,
         window: WindowFunction::BlackmanHarris2,
     };
-    let mut rs = SincFixedIn::<f32>::new(rate as f64 / SAMPLE_RATE as f64, 1.0, params, BLOCK, 2)
-        .map_err(|e| bad(path, e))?;
+    let mut rs = Async::<f32>::new_sinc(
+        rate as f64 / SAMPLE_RATE as f64,
+        1.0,
+        &params,
+        BLOCK,
+        2,
+        FixedAsync::Input,
+    )
+    .map_err(|e| bad(path, e))?;
     // Start one CD frame early so the filter settles on real audio, and read past the end
     // (the mixer returns silence there) until the output is complete.
     let pre = start.min(SAMPLES_PER_FRAME);
     let mut skip = rs.output_delay() as u64 + pre * rate as u64 / SAMPLE_RATE as u64;
     let mut pos = start - pre;
-    let mut input = vec![vec![0f32; BLOCK]; 2];
-    let mut out = Vec::with_capacity(4 * BLOCK);
     while done < total {
         let need = rs.input_frames_next();
         if buf.len() < 2 * need {
@@ -522,25 +529,17 @@ fn render(
         }
         mixer.render(pos, &mut buf[..2 * need])?;
         pos += need as u64;
-        for ch in &mut input {
-            ch.resize(need, 0.0);
-        }
-        for (k, f) in buf[..2 * need].as_chunks::<2>().0.iter().enumerate() {
-            input[0][k] = f[0];
-            input[1][k] = f[1];
-        }
-        let res = rs.process(&input, None).map_err(|e| bad(path, e))?;
-        let n = res[0].len() as u64;
+        let input = InterleavedSlice::new(&buf[..2 * need], 2, need).map_err(|e| bad(path, e))?;
+        let res = rs
+            .process(&input, None)
+            .map_err(|e| bad(path, e))?
+            .take_data();
+        let n = res.len() as u64 / 2;
         let from = skip.min(n);
         skip -= from;
         let take = (n - from).min(total - done);
-        out.clear();
-        for k in from..from + take {
-            out.push(res[0][k as usize]);
-            out.push(res[1][k as usize]);
-        }
-        if !out.is_empty() {
-            sink.write(&out)?;
+        if take > 0 {
+            sink.write(&res[2 * from as usize..2 * (from + take) as usize])?;
         }
         done += take;
         if !progress(done as f32 / total as f32) {

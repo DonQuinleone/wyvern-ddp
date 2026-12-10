@@ -174,7 +174,7 @@ impl Player {
     pub fn devices() -> Vec<String> {
         cpal::default_host()
             .output_devices()
-            .map(|d| d.filter_map(|d| d.name().ok()).collect())
+            .map(|d| d.filter_map(|d| device_name(&d)).collect())
             .unwrap_or_default()
     }
 }
@@ -239,6 +239,10 @@ fn render_thread(s: Arc<Shared>, mut tx: rtrb::Producer<f32>) {
     }
 }
 
+fn device_name(device: &cpal::Device) -> Option<String> {
+    device.description().ok().map(|d| d.name().to_owned())
+}
+
 fn pick_config(device: &cpal::Device) -> Option<cpal::StreamConfig> {
     let configs = device.supported_output_configs().ok()?;
     let mut best = None;
@@ -246,8 +250,7 @@ fn pick_config(device: &cpal::Device) -> Option<cpal::StreamConfig> {
         if c.channels() < 2 || c.sample_format() != cpal::SampleFormat::F32 {
             continue;
         }
-        if c.min_sample_rate().0 <= RATE && c.max_sample_rate().0 >= RATE {
-            let cfg = c.with_sample_rate(cpal::SampleRate(RATE)).config();
+        if let Some(cfg) = c.try_with_sample_rate(RATE).map(|c| c.config()) {
             if cfg.channels == 2 {
                 return Some(cfg);
             }
@@ -271,7 +274,7 @@ fn device_thread(
             Some(name) => host
                 .output_devices()
                 .ok()
-                .and_then(|mut d| d.find(|d| d.name().ok().as_deref() == Some(name.as_str())))
+                .and_then(|mut d| d.find(|d| device_name(d).as_ref() == Some(name)))
                 .or_else(|| host.default_output_device()),
             None => host.default_output_device(),
         };
@@ -288,7 +291,7 @@ fn device_thread(
             let mut scratch = Vec::new();
             let stream = device
                 .build_output_stream(
-                    &config,
+                    config,
                     move |data: &mut [f32], _| {
                         let mut guard = st.lock().unwrap();
                         let (rx, meter_tx) = &mut *guard;

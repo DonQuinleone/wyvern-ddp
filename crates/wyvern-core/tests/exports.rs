@@ -1,12 +1,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::DecoderOptions;
-use symphonia::core::formats::FormatOptions;
+use symphonia::core::codecs::audio::AudioDecoderOptions;
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::{FormatOptions, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
-use symphonia::core::probe::Hint;
 use wyvern_core::audio::pcm::{self, Encoding, PcmReader};
 use wyvern_core::cdtext::Genre;
 use wyvern_core::ddp;
@@ -311,25 +310,25 @@ fn decode_flac(path: &Path) -> (u32, Vec<i32>) {
     let mut hint = Hint::new();
     hint.with_extension("flac");
     let mut format = symphonia::default::get_probe()
-        .format(
+        .probe(
             &hint,
             mss,
-            &FormatOptions::default(),
-            &MetadataOptions::default(),
+            FormatOptions::default(),
+            MetadataOptions::default(),
         )
-        .unwrap()
-        .format;
-    let track = format.default_track().unwrap().clone();
-    let rate = track.codec_params.sample_rate.unwrap();
+        .unwrap();
+    let track = format.default_track(TrackType::Audio).unwrap().clone();
+    let params = track.codec_params.as_ref().unwrap().audio().unwrap();
+    let rate = params.sample_rate.unwrap();
     let mut dec = symphonia::default::get_codecs()
-        .make(&track.codec_params, &DecoderOptions { verify: true })
+        .make_audio_decoder(params, &AudioDecoderOptions::default().verify(true))
         .unwrap();
     let mut out = Vec::new();
-    while let Ok(packet) = format.next_packet() {
+    let mut buf = Vec::<i32>::new();
+    while let Ok(Some(packet)) = format.next_packet() {
         let audio = dec.decode(&packet).unwrap();
-        let mut buf = SampleBuffer::<i32>::new(audio.capacity() as u64, *audio.spec());
-        buf.copy_interleaved_ref(audio);
-        out.extend(buf.samples().iter().map(|s| s >> 16));
+        audio.copy_to_vec_interleaved(&mut buf);
+        out.extend(buf.iter().map(|s| s >> 16));
     }
     (rate, out)
 }
