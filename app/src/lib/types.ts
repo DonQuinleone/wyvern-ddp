@@ -25,7 +25,51 @@ export interface Album {
   master_id: string;
   cover: string | null;
   year: string;
+  /** File tags every track takes unless it sets its own. */
+  tags?: FileTags;
 }
+
+/** Text written only into the tags of exported files, never onto the disc. */
+export interface FileTags {
+  subtitle: string;
+  conductor: string;
+  remixer: string;
+  lyricist: string;
+  publisher: string;
+  copyright: string;
+  mood: string;
+  content_group: string;
+  bpm: string;
+  key: string;
+  language: string;
+  lyrics: string;
+  original_artist: string;
+  original_album: string;
+  original_lyricist: string;
+  original_year: string;
+}
+
+export const TAG_FIELDS: { key: keyof FileTags; label: string; placeholder?: string }[] = [
+  { key: "subtitle", label: "Subtitle" },
+  { key: "conductor", label: "Conductor" },
+  { key: "remixer", label: "Remixer" },
+  { key: "lyricist", label: "Lyricist" },
+  { key: "publisher", label: "Publisher" },
+  { key: "copyright", label: "Copyright" },
+  { key: "mood", label: "Mood" },
+  { key: "content_group", label: "Content group" },
+  { key: "bpm", label: "Tempo (BPM)" },
+  { key: "key", label: "Key", placeholder: "Am" },
+  { key: "language", label: "Language", placeholder: "eng" },
+  { key: "original_artist", label: "Original artist" },
+  { key: "original_album", label: "Original album" },
+  { key: "original_lyricist", label: "Original lyricist" },
+  { key: "original_year", label: "Original year" },
+  { key: "lyrics", label: "Lyrics" },
+];
+
+export const emptyTags = (): FileTags =>
+  Object.fromEntries(TAG_FIELDS.map((f) => [f.key, ""])) as unknown as FileTags;
 
 export type ChannelMap = "both" | "left" | "right";
 
@@ -100,6 +144,7 @@ export interface Track {
   new_disc?: Album | null;
   /** Audio before index 01 of a CD's first track is a deliberate hidden track. */
   hidden_audio?: boolean;
+  tags?: FileTags;
 }
 
 export interface ProjectSettings {

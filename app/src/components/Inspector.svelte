@@ -7,6 +7,7 @@
   import { TEXT_KEYS } from "../lib/types";
   import { PRESETS } from "../lib/fades";
   import CurveIcon from "./CurveIcon.svelte";
+  import TagFields from "./TagFields.svelte";
 
   const GENRES = [
     "Not used", "Not defined", "Adult contemporary", "Alternative rock", "Children's music", "Classical",
@@ -184,6 +185,7 @@
         warning about it.
       </p>
     {/if}
+    <TagFields track={ti} />
     <dl>
       <dt>Index 01</dt><dd class="mono">{msf(track.start - doc.discStart(doc.discOf(ti)))}</dd>
       <dt>Length</dt><dd class="mono">{msf(doc.trackEnd(ti) - track.start)}</dd>
@@ -244,6 +246,7 @@
         <button onclick={chooseCover}>Choose…</button>
       {/if}
     </div>
+    <TagFields disc={dk} />
     <p class="hint">Select a track in the table or a clip on the timeline to edit it here.</p>
   {/if}
 </section>

@@ -22,7 +22,7 @@ use crate::audio::render::Render;
 use crate::cdtext::GENRES;
 use crate::error::IoContext;
 use crate::msf::{FIRST_PREGAP, SAMPLE_RATE, frames_to_samples};
-use crate::project::{PROJECT_RATES, Project};
+use crate::project::{FileTags, PROJECT_RATES, Project};
 use crate::{Error, Result};
 
 pub const SAMPLE_RATES: [u32; 8] = PROJECT_RATES;
@@ -179,6 +179,27 @@ struct Tags {
     /// Track number and total.
     track: Option<(u32, u32)>,
     cover: Option<(Vec<u8>, Image)>,
+    extra: FileTags,
+}
+
+impl Tags {
+    /// The lyricist, or the CD-Text songwriter when there is none.
+    fn lyricist(&self) -> &str {
+        if self.extra.lyricist.is_empty() {
+            &self.songwriter
+        } else {
+            &self.extra.lyricist
+        }
+    }
+
+    /// The songwriter, or the lyricist when there is none.
+    fn writer(&self) -> &str {
+        if self.songwriter.is_empty() {
+            &self.extra.lyricist
+        } else {
+            &self.songwriter
+        }
+    }
 }
 
 pub(crate) fn album_genre(project: &Project) -> String {
@@ -218,12 +239,14 @@ fn disc_tags(project: &Project, opts: &AudioExportOptions) -> Result<Tags> {
         upc: project.disc().upc.unwrap_or_default(),
         year: project.album.year.trim().to_string(),
         cover: load_cover(project, opts)?,
+        extra: trimmed(&project.album.tags),
         ..Default::default()
     })
 }
 
 fn track_tags(project: &Project, i: usize, opts: &AudioExportOptions) -> Result<Tags> {
     let disc = project.disc();
+    let extra = trimmed(&project.tracks[i].tags.or(&project.album.tags));
     let t = &project.tracks[i].text;
     let a = &project.album.text;
     let performer = if t.performer.is_empty() {
@@ -246,7 +269,16 @@ fn track_tags(project: &Project, i: usize, opts: &AudioExportOptions) -> Result<
         year: project.album.year.trim().to_string(),
         track: Some((i as u32 + 1, disc.tracks.len() as u32)),
         cover: load_cover(project, opts)?,
+        extra,
     })
+}
+
+fn trimmed(tags: &FileTags) -> FileTags {
+    let mut t = tags.clone();
+    for f in t.fields_mut() {
+        *f = f.trim().to_string();
+    }
+    t
 }
 
 /// Expands the file name template for track `track_index` of the project and appends the
@@ -1164,13 +1196,17 @@ fn axml(isrc: &str) -> String {
 /// `INFO` list body (the caller wraps it in a `LIST` chunk).
 fn riff_info(tags: &Tags) -> Vec<u8> {
     let track = tags.track.map(|(n, _)| n.to_string()).unwrap_or_default();
-    let fields: [(&[u8; 4], &str); 8] = [
+    let fields: [(&[u8; 4], &str); 12] = [
         (b"INAM", &tags.title),
         (b"IART", &tags.performer),
         (b"IPRD", &tags.album),
+        (b"IWRI", tags.writer()),
+        (b"IMUS", &tags.composer),
         (b"ICMT", &tags.message),
         (b"IGNR", &tags.genre),
         (b"ICRD", &tags.year),
+        (b"ICOP", &tags.extra.copyright),
+        (b"ILNG", &tags.extra.language),
         (b"ITRK", &track),
         (b"ISFT", SOFTWARE),
     ];
@@ -1186,7 +1222,7 @@ fn riff_info(tags: &Tags) -> Vec<u8> {
 }
 
 fn id3_tag(tags: &Tags, path: &Path) -> Result<Vec<u8>> {
-    use id3::frame::{Comment, ExtendedText, Picture, PictureType};
+    use id3::frame::{Comment, ExtendedText, Lyrics, Picture, PictureType};
     use id3::{Frame, Tag, TagLike, Version};
     let mut t = Tag::new();
     let set = |t: &mut Tag, id: &str, v: &str| {
@@ -1198,11 +1234,43 @@ fn id3_tag(tags: &Tags, path: &Path) -> Result<Vec<u8>> {
     set(&mut t, "TPE1", &tags.performer);
     set(&mut t, "TALB", &tags.album);
     set(&mut t, "TPE2", &tags.album_performer);
-    set(&mut t, "TEXT", &tags.songwriter);
+    set(&mut t, "TEXT", tags.lyricist());
     set(&mut t, "TCOM", &tags.composer);
     set(&mut t, "TCON", &tags.genre);
     set(&mut t, "TSRC", &tags.isrc);
     set(&mut t, "TDRC", &tags.year);
+    let x = &tags.extra;
+    for (id, value) in [
+        ("TIT3", &x.subtitle),
+        ("TPE3", &x.conductor),
+        ("TPE4", &x.remixer),
+        ("TPUB", &x.publisher),
+        ("TCOP", &x.copyright),
+        ("TMOO", &x.mood),
+        ("TIT1", &x.content_group),
+        ("TBPM", &x.bpm),
+        ("TKEY", &x.key),
+        ("TLAN", &x.language),
+        ("TOPE", &x.original_artist),
+        ("TOAL", &x.original_album),
+        ("TOLY", &x.original_lyricist),
+        ("TDOR", &x.original_year),
+    ] {
+        set(&mut t, id, value);
+    }
+    if !x.lyrics.is_empty() {
+        let lang = &x.language;
+        t.add_frame(Lyrics {
+            // ID3 wants a three-letter ISO 639-2 code; XXX marks it unknown.
+            lang: if lang.len() == 3 && lang.chars().all(|c| c.is_ascii_alphabetic()) {
+                lang.to_ascii_lowercase()
+            } else {
+                "XXX".into()
+            },
+            description: String::new(),
+            text: x.lyrics.clone(),
+        });
+    }
     if let Some((n, total)) = tags.track {
         t.set_track(n);
         t.set_total_tracks(total);
@@ -1247,7 +1315,7 @@ fn comment_fields(tags: &Tags) -> Vec<(&'static str, String)> {
         ("ARTIST", tags.performer.clone()),
         ("ALBUM", tags.album.clone()),
         ("ALBUMARTIST", tags.album_performer.clone()),
-        ("LYRICIST", tags.songwriter.clone()),
+        ("LYRICIST", tags.lyricist().to_string()),
         ("COMPOSER", tags.composer.clone()),
         ("ARRANGER", tags.arranger.clone()),
         ("COMMENT", tags.message.clone()),
@@ -1257,6 +1325,21 @@ fn comment_fields(tags: &Tags) -> Vec<(&'static str, String)> {
         ("TRACKNUMBER", track),
         ("TRACKTOTAL", total),
         ("BARCODE", tags.upc.clone()),
+        ("SUBTITLE", tags.extra.subtitle.clone()),
+        ("CONDUCTOR", tags.extra.conductor.clone()),
+        ("REMIXER", tags.extra.remixer.clone()),
+        ("PUBLISHER", tags.extra.publisher.clone()),
+        ("COPYRIGHT", tags.extra.copyright.clone()),
+        ("MOOD", tags.extra.mood.clone()),
+        ("GROUPING", tags.extra.content_group.clone()),
+        ("BPM", tags.extra.bpm.clone()),
+        ("KEY", tags.extra.key.clone()),
+        ("LANGUAGE", tags.extra.language.clone()),
+        ("LYRICS", tags.extra.lyrics.clone()),
+        ("ORIGINALARTIST", tags.extra.original_artist.clone()),
+        ("ORIGINALALBUM", tags.extra.original_album.clone()),
+        ("ORIGINALLYRICIST", tags.extra.original_lyricist.clone()),
+        ("ORIGINALYEAR", tags.extra.original_year.clone()),
     ]
     .into_iter()
     .filter(|(_, v)| !v.is_empty())

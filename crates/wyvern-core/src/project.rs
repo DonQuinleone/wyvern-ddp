@@ -33,6 +33,76 @@ pub struct Album {
     pub cover: Option<PathBuf>,
     /// Release year, written to file tags only.
     pub year: String,
+    /// Tags for exported files that every track takes unless it sets its own.
+    #[serde(skip_serializing_if = "FileTags::is_empty")]
+    pub tags: FileTags,
+}
+
+/// Text written only into the tags of exported files, never onto the disc.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FileTags {
+    pub subtitle: String,
+    pub conductor: String,
+    pub remixer: String,
+    pub lyricist: String,
+    pub publisher: String,
+    pub copyright: String,
+    pub mood: String,
+    pub content_group: String,
+    /// Tempo in beats per minute.
+    pub bpm: String,
+    /// Musical key, such as "Am".
+    pub key: String,
+    /// ISO 639-2 code, such as "eng".
+    pub language: String,
+    pub lyrics: String,
+    pub original_artist: String,
+    pub original_album: String,
+    pub original_lyricist: String,
+    pub original_year: String,
+}
+
+impl FileTags {
+    pub(crate) fn fields_mut(&mut self) -> [&mut String; 16] {
+        [
+            &mut self.subtitle,
+            &mut self.conductor,
+            &mut self.remixer,
+            &mut self.lyricist,
+            &mut self.publisher,
+            &mut self.copyright,
+            &mut self.mood,
+            &mut self.content_group,
+            &mut self.bpm,
+            &mut self.key,
+            &mut self.language,
+            &mut self.lyrics,
+            &mut self.original_artist,
+            &mut self.original_album,
+            &mut self.original_lyricist,
+            &mut self.original_year,
+        ]
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.clone()
+            .fields_mut()
+            .iter()
+            .all(|f| f.trim().is_empty())
+    }
+
+    /// These tags, with `fallback`'s value wherever one is empty.
+    pub fn or(&self, fallback: &FileTags) -> FileTags {
+        let mut out = self.clone();
+        let mut fallback = fallback.clone();
+        for (f, b) in out.fields_mut().into_iter().zip(fallback.fields_mut()) {
+            if f.trim().is_empty() {
+                *f = std::mem::take(b);
+            }
+        }
+        out
+    }
 }
 
 impl Default for Album {
@@ -46,6 +116,7 @@ impl Default for Album {
             master_id: String::new(),
             cover: None,
             year: String::new(),
+            tags: FileTags::default(),
         }
     }
 }
@@ -207,6 +278,8 @@ pub struct Track {
     /// Audio before index 01 of a CD's first track is a deliberate hidden track (in index 00).
     #[serde(default)]
     pub hidden_audio: bool,
+    #[serde(default, skip_serializing_if = "FileTags::is_empty")]
+    pub tags: FileTags,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

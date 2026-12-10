@@ -159,6 +159,18 @@ fn wav_tracks_are_bit_exact_and_tagged() {
     let cover = tmp.path().join("cover.png");
     png(&cover);
     p.album.cover = Some(cover);
+    p.album.tags.publisher = "Example Records".into();
+    p.album.tags.copyright = "2026 Example Records".into();
+    p.album.tags.language = "eng".into();
+    let t = &mut p.tracks[1].tags;
+    t.subtitle = "Live".into();
+    t.conductor = "Example Conductor".into();
+    t.lyricist = "Example Lyricist".into();
+    t.publisher = "Other Records".into();
+    t.bpm = "120".into();
+    t.key = "Am".into();
+    t.lyrics = "Line one\nLine two\n".into();
+    t.original_year = "1999".into();
     let out = tmp.path().join("out");
     let opts = AudioExportOptions::default();
     let paths = export_tracks(&p, &out, &opts, &mut |_| true).unwrap();
@@ -214,6 +226,12 @@ fn wav_tracks_are_bit_exact_and_tagged() {
         "Example Album",
         "IGNR",
         "Jazz",
+        "IWRI",
+        "Example Writer",
+        "ICOP",
+        "2026 Example Records",
+        "ILNG",
+        "eng",
         "ITRK",
     ] {
         assert!(info.contains(s), "{s} missing from INFO");
@@ -234,6 +252,33 @@ fn wav_tracks_are_bit_exact_and_tagged() {
         tag.extended_texts()
             .any(|t| t.description == "BARCODE" && t.value == "4006381333931")
     );
+    // Track tags win over the album's, which fill the gaps.
+    let text =
+        |t: &id3::Tag, id: &str| t.get(id).and_then(|f| f.content().text()).map(String::from);
+    for (id, value) in [
+        ("TIT3", "Live"),
+        ("TPE3", "Example Conductor"),
+        ("TEXT", "Example Lyricist"),
+        ("TPUB", "Other Records"),
+        ("TCOP", "2026 Example Records"),
+        ("TBPM", "120"),
+        ("TKEY", "Am"),
+        ("TLAN", "eng"),
+        ("TDOR", "1999"),
+    ] {
+        assert_eq!(text(&tag, id).as_deref(), Some(value), "{id}");
+    }
+    let lyrics = tag.lyrics().next().unwrap();
+    assert_eq!(
+        (lyrics.lang.as_str(), lyrics.text.as_str()),
+        ("eng", "Line one\nLine two")
+    );
+    // Track 1 has no tags of its own and takes the album's.
+    let first =
+        id3::Tag::read_from2(std::io::Cursor::new(chunk(&chunks(&paths[0]), b"id3 "))).unwrap();
+    assert_eq!(text(&first, "TPUB").as_deref(), Some("Example Records"));
+    assert_eq!(text(&first, "TEXT").as_deref(), Some("Example Writer"));
+    assert!(first.get("TIT3").is_none() && first.lyrics().next().is_none());
 }
 
 #[test]
@@ -366,6 +411,10 @@ fn flac_is_lossless_with_vorbis_comments() {
     let cover = tmp.path().join("cover.png");
     png(&cover);
     p.album.cover = Some(cover);
+    p.album.tags.publisher = "Example Records".into();
+    p.tracks[2].tags.mood = "Calm".into();
+    p.tracks[2].tags.content_group = "Example Group".into();
+    p.tracks[2].tags.original_artist = "Example Original".into();
     let wav = tmp.path().join("t3.wav");
     let flac = tmp.path().join("t3.flac");
     export_track(&p, 2, &wav, &AudioExportOptions::default(), &mut |_| true).unwrap();
@@ -388,6 +437,11 @@ fn flac_is_lossless_with_vorbis_comments() {
         "COMMENT=Example message",
         "BARCODE=4006381333931",
         "GENRE=Jazz",
+        "LYRICIST=Example Writer",
+        "PUBLISHER=Example Records",
+        "MOOD=Calm",
+        "GROUPING=Example Group",
+        "ORIGINALARTIST=Example Original",
     ] {
         assert!(comments.iter().any(|x| x == c), "{c} missing: {comments:?}");
     }
