@@ -296,19 +296,65 @@
     menu = { x: e.clientX, y: e.clientY, items };
   }
 
+  /** A cell's value as text, as the table shows it. */
+  function cellText(i: number, key: string): string {
+    const t = doc!.project.tracks[i];
+    switch (key) {
+      case "start":
+        return msf(t.start - origin(i));
+      case "pregap":
+        return msf(pauseOf(i));
+      case "length":
+        return msf(doc!.trackEnd(i) - t.start);
+      case "isrc":
+        return t.isrc;
+      case "flags":
+        return [t.copy_permitted && "Copy", t.pre_emphasis && "Emph"].filter(Boolean).join(", ");
+      default:
+        return t.text[key as TextKey] ?? "";
+    }
+  }
+
+  /** Copies a column with the track numbers as tab-separated lines, ready to paste into a spreadsheet. */
+  async function copyColumn(key: string, label: string) {
+    if (!doc) return;
+    const d = doc;
+    const multi = d.discCount > 1;
+    const clean = (v: string) => v.replace(/[\t\r\n]+/g, " ");
+    const lines = [[...(multi ? ["CD"] : []), "#", label].join("\t")];
+    d.project.tracks.forEach((_, i) => lines.push([...(multi ? [d.discOf(i) + 1] : []), d.trackNo(i), clean(cellText(i, key))].join("\t")));
+    const text = lines.join("\n");
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const area = document.createElement("textarea");
+      area.value = text;
+      document.body.append(area);
+      area.select();
+      document.execCommand("copy");
+      area.remove();
+    }
+    app.notify("ok", `Copied the ${label} column.`);
+  }
+
   function headerMenu(e: MouseEvent) {
     e.preventDefault();
+    const key = (e.target as HTMLElement).closest("th")?.className.split(" ")[0];
+    const col = doc!.columnOrder.find((c) => c.key === key);
     menu = {
       x: e.clientX,
       y: e.clientY,
-      items: doc!.columnOrder.map((c) => ({
-        label: `${doc!.columns[c.key] ? "✓ " : "   "}${c.label}`,
-        disabled: c.key === "title",
-        action: () => {
-          const on = !doc!.columns[c.key];
-          doc!.edit(on ? "Show column" : "Hide column", (p) => (p.settings.columns[c.key] = on));
-        },
-      })),
+      items: [
+        ...(col ? [{ label: "Copy column", disabled: !doc!.project.tracks.length, action: () => copyColumn(col.key, col.label) }, { sep: true as const }] : []),
+        ...doc!.columnOrder.map((c) => ({
+          label: `${doc!.columns[c.key] ? "✓ " : "   "}${c.label}`,
+          disabled: c.key === "title",
+          action: () => {
+            const on = !doc!.columns[c.key];
+            doc!.edit(on ? "Show column" : "Hide column", (p) => (p.settings.columns[c.key] = on));
+          },
+        })),
+      ],
     };
   }
 </script>
