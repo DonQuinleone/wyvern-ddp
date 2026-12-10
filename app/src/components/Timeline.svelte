@@ -4,7 +4,7 @@
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
   import { api } from "../lib/api";
   import { app } from "../lib/store.svelte";
-  import { deleteTracks, startsDisc } from "../lib/tracks";
+  import { addTrack, deleteTracks, startsDisc } from "../lib/tracks";
   import { msf, SPF, RATE } from "../lib/time";
   import { trackColor } from "../lib/colors";
   import type { Clip } from "../lib/types";
@@ -704,33 +704,10 @@
   }
 
   export function addTrackAt(frame: number) {
-    if (!doc) return;
-    const p = doc.project;
-    if (p.tracks.some((t) => t.start === frame || t.pregap === frame)) return;
-    doc.edit("Add track", (p) => {
-      const id = p.next_id++;
-      const first = p.tracks.length === 0 || frame < p.tracks[0].start;
-      p.tracks.push({
-        id,
-        pregap: first ? 0 : null,
-        start: first ? Math.max(150, frame) : frame,
-        indexes: [],
-        text: { title: "", performer: "", songwriter: "", composer: "", arranger: "", message: "" },
-        isrc: "",
-        copy_permitted: false,
-        pre_emphasis: false,
-      });
-      p.tracks.sort((a, b) => a.start - b.start);
-      // Subindexes past the new track's start now belong to it.
-      for (let i = 0; i + 1 < p.tracks.length; i++) {
-        const nextStart = p.tracks[i + 1].pregap ?? p.tracks[i + 1].start;
-        const moved = p.tracks[i].indexes.filter((ix) => ix >= nextStart);
-        p.tracks[i].indexes = p.tracks[i].indexes.filter((ix) => ix < nextStart);
-        p.tracks[i + 1].indexes = [...moved.filter((ix) => ix > p.tracks[i + 1].start), ...p.tracks[i + 1].indexes].sort((a, b) => a - b);
-      }
-      if (p.end <= frame) p.end = frame + 300;
-    });
-    doc.selection = { kind: "track", index: doc.project.tracks.findIndex((t) => t.start === Math.max(frame, 0) || t.start === Math.max(150, frame)) };
+    if (!doc || doc.project.tracks.some((t) => t.start === frame || t.pregap === frame)) return;
+    let index = -1;
+    doc.edit("Add track", (p) => (index = addTrack(p, frame)));
+    doc.selection = { kind: "track", index };
   }
 
   function onContext(e: MouseEvent) {
