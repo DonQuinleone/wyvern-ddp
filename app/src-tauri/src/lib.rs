@@ -248,6 +248,7 @@ pub fn run() {
             commands::player_set_meter_reset,
             commands::player_devices,
             commands::player_set_device,
+            commands::player_set_output,
             commands::player_status,
             commands::write_ddp,
             commands::verify_ddp,

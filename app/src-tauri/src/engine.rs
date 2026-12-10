@@ -71,10 +71,15 @@ pub struct Meters {
     pub scope: Vec<f32>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Output {
     device: Option<String>,
+    /// Project rate, which the device is opened at when it can be.
     rate: u32,
+    /// Open the device at its own default rate instead, resampling to it.
+    device_rate: bool,
+    /// Frames per callback; None leaves it to the device.
+    buffer: Option<u32>,
 }
 
 pub struct Player {
@@ -116,6 +121,8 @@ impl Player {
         let output = Output {
             device: None,
             rate: SAMPLE_RATE,
+            device_rate: false,
+            buffer: None,
         };
         let (device_tx, device_rx) = mpsc::channel::<Output>();
         let _ = device_tx.send(output.clone());
@@ -228,6 +235,21 @@ impl Player {
         let mut out = self.output.lock().unwrap();
         out.device = name;
         let _ = self.device_tx.send(out.clone());
+    }
+
+    /// Chooses the device rate (project or device default) and buffer size, reopening the device
+    /// when they change.
+    pub fn set_output_options(&self, device_rate: bool, buffer: Option<u32>) {
+        let mut out = self.output.lock().unwrap();
+        let next = Output {
+            device_rate,
+            buffer,
+            ..out.clone()
+        };
+        if *out != next {
+            *out = next;
+            let _ = self.device_tx.send(out.clone());
+        }
     }
 
     /// Speaker position in timeline units, and whether playback is running.
@@ -411,27 +433,132 @@ fn device_name(device: &cpal::Device) -> Option<String> {
     device.description().ok().map(|d| d.name().to_owned())
 }
 
-/// A stereo float output at `rate` if the device has one, else at the device's own rate.
-fn pick_config(device: &cpal::Device, rate: u32) -> Option<cpal::StreamConfig> {
-    let at = |rate: u32| -> Option<cpal::StreamConfig> {
+/// A stereo float output at `rate` if the device has one, else at the device's own rate, with the
+/// buffer sizes it allows. With `device_rate` the device's own rate comes first.
+fn pick_config(
+    device: &cpal::Device,
+    rate: u32,
+    device_rate: bool,
+) -> Option<(cpal::StreamConfig, cpal::SupportedBufferSize)> {
+    let at = |rate: u32| -> Option<(cpal::StreamConfig, cpal::SupportedBufferSize)> {
         let mut best = None;
         for c in device.supported_output_configs().ok()? {
             if c.channels() < 2 || c.sample_format() != cpal::SampleFormat::F32 {
                 continue;
             }
-            if let Some(cfg) = c.try_with_sample_rate(rate).map(|c| c.config()) {
-                if cfg.channels == 2 {
-                    return Some(cfg);
+            if let Some(c) = c.try_with_sample_rate(rate) {
+                let found = (c.config(), *c.buffer_size());
+                if found.0.channels == 2 {
+                    return Some(found);
                 }
-                best.get_or_insert(cfg);
+                best.get_or_insert(found);
             }
         }
         best
     };
-    at(rate)
-        .or_else(|| at(device.default_output_config().ok()?.sample_rate()))
+    let own = device.default_output_config().ok().map(|c| c.sample_rate());
+    let first = if device_rate {
+        own.unwrap_or(rate)
+    } else {
+        rate
+    };
+    at(first)
+        .or_else(|| at(own?))
         .or_else(|| at(SAMPLE_RATE))
         .or_else(|| at(48_000))
+}
+
+/// The buffer size to ask for: the chosen one when the device's range allows it or is unknown.
+fn buffer_size(wanted: Option<u32>, supported: cpal::SupportedBufferSize) -> cpal::BufferSize {
+    match (wanted, supported) {
+        (Some(n), cpal::SupportedBufferSize::Range { min, max }) if (min..=max).contains(&n) => {
+            cpal::BufferSize::Fixed(n)
+        }
+        (Some(n), cpal::SupportedBufferSize::Unknown) => cpal::BufferSize::Fixed(n),
+        _ => cpal::BufferSize::Default,
+    }
+}
+
+type Queues = Arc<Mutex<(rtrb::Consumer<f32>, rtrb::Producer<f32>)>>;
+
+fn open_stream(
+    device: &cpal::Device,
+    config: cpal::StreamConfig,
+    s: &Arc<Shared>,
+    state: &Queues,
+) -> Result<cpal::Stream, cpal::Error> {
+    let channels = config.channels as usize;
+    let device_rate = config.sample_rate;
+    let s2 = s.clone();
+    let st = state.clone();
+    let mut seen_generation = u64::MAX;
+    let mut scratch = Vec::new();
+    // Device frames not yet counted as a whole project-rate sample.
+    let mut remainder = 0u64;
+    device.build_output_stream(
+        config,
+        move |data: &mut [f32], _| {
+            let mut guard = st.lock().unwrap();
+            let (rx, meter_tx) = &mut *guard;
+            let frames = data.len() / channels;
+            let generation = s2.generation.load(Ordering::Acquire);
+            if generation != seen_generation {
+                // Drop audio rendered before the seek.
+                let n = rx.slots();
+                if let Ok(c) = rx.read_chunk(n) {
+                    c.commit_all();
+                }
+                seen_generation = generation;
+                remainder = 0;
+            }
+            scratch.resize(frames * 2, 0.0);
+            let playing = s2.playing.load(Ordering::Relaxed);
+            let got = if playing {
+                rx.slots().min(frames * 2) & !1
+            } else {
+                0
+            };
+            if got > 0 {
+                let c = rx.read_chunk(got).unwrap();
+                let (a, b) = c.as_slices();
+                scratch[..a.len()].copy_from_slice(a);
+                scratch[a.len()..got].copy_from_slice(b);
+                c.commit_all();
+            }
+            scratch[got..].fill(0.0);
+            let vol = f32::from_bits(s2.volume.load(Ordering::Relaxed));
+            for (f, frame) in data.chunks_mut(channels).enumerate() {
+                frame[0] = scratch[2 * f] * vol;
+                frame[1] = scratch[2 * f + 1] * vol;
+                for x in frame.iter_mut().skip(2) {
+                    *x = 0.0;
+                }
+            }
+            if got > 0 {
+                let rate = s2.rate.load(Ordering::Relaxed) as u64;
+                let scaled = got as u64 / 2 * rate + remainder;
+                remainder = scaled % device_rate as u64;
+                let played = scaled / device_rate as u64;
+                let mut pos = s2.played.load(Ordering::Relaxed) + played;
+                let len = s2.loop_len.load(Ordering::Relaxed);
+                let start = s2.loop_start.load(Ordering::Relaxed);
+                if len > 0 && pos >= start + len {
+                    pos = start + (pos - start) % len;
+                }
+                s2.played.store(pos, Ordering::Relaxed);
+                if let Ok(mut c) = meter_tx.write_chunk(got.min(meter_tx.slots())) {
+                    let (a, b) = c.as_mut_slices();
+                    let al = a.len();
+                    a.copy_from_slice(&scratch[..al]);
+                    let bl = b.len();
+                    b.copy_from_slice(&scratch[al..al + bl]);
+                    c.commit_all();
+                }
+            }
+        },
+        |e| eprintln!("audio stream error: {e}"),
+        None,
+    )
 }
 
 fn device_thread(
@@ -441,7 +568,7 @@ fn device_thread(
     device_rx: mpsc::Receiver<Output>,
 ) {
     let host = cpal::default_host();
-    let state = Arc::new(Mutex::new((rx, meter_tx)));
+    let state: Queues = Arc::new(Mutex::new((rx, meter_tx)));
     let Ok(mut wanted) = device_rx.recv() else {
         return;
     };
@@ -455,85 +582,23 @@ fn device_thread(
             None => host.default_output_device(),
         };
         let stream = device.and_then(|device| {
-            let Some(config) = pick_config(&device, wanted.rate) else {
+            let Some((mut config, sizes)) = pick_config(&device, wanted.rate, wanted.device_rate)
+            else {
                 *s.error.lock().unwrap() =
                     Some("the audio device does not support stereo playback".into());
                 return None;
             };
-            let channels = config.channels as usize;
-            let device_rate = config.sample_rate;
-            s.device_rate.store(device_rate, Ordering::Relaxed);
-            let s2 = s.clone();
-            let st = state.clone();
-            let mut seen_generation = u64::MAX;
-            let mut scratch = Vec::new();
-            // Device frames not yet counted as a whole project-rate sample.
-            let mut remainder = 0u64;
-            let stream = device
-                .build_output_stream(
-                    config,
-                    move |data: &mut [f32], _| {
-                        let mut guard = st.lock().unwrap();
-                        let (rx, meter_tx) = &mut *guard;
-                        let frames = data.len() / channels;
-                        let generation = s2.generation.load(Ordering::Acquire);
-                        if generation != seen_generation {
-                            // Drop audio rendered before the seek.
-                            let n = rx.slots();
-                            if let Ok(c) = rx.read_chunk(n) {
-                                c.commit_all();
-                            }
-                            seen_generation = generation;
-                            remainder = 0;
-                        }
-                        scratch.resize(frames * 2, 0.0);
-                        let playing = s2.playing.load(Ordering::Relaxed);
-                        let got = if playing {
-                            rx.slots().min(frames * 2) & !1
-                        } else {
-                            0
-                        };
-                        if got > 0 {
-                            let c = rx.read_chunk(got).unwrap();
-                            let (a, b) = c.as_slices();
-                            scratch[..a.len()].copy_from_slice(a);
-                            scratch[a.len()..got].copy_from_slice(b);
-                            c.commit_all();
-                        }
-                        scratch[got..].fill(0.0);
-                        let vol = f32::from_bits(s2.volume.load(Ordering::Relaxed));
-                        for (f, frame) in data.chunks_mut(channels).enumerate() {
-                            frame[0] = scratch[2 * f] * vol;
-                            frame[1] = scratch[2 * f + 1] * vol;
-                            for x in frame.iter_mut().skip(2) {
-                                *x = 0.0;
-                            }
-                        }
-                        if got > 0 {
-                            let rate = s2.rate.load(Ordering::Relaxed) as u64;
-                            let scaled = got as u64 / 2 * rate + remainder;
-                            remainder = scaled % device_rate as u64;
-                            let played = scaled / device_rate as u64;
-                            let mut pos = s2.played.load(Ordering::Relaxed) + played;
-                            let len = s2.loop_len.load(Ordering::Relaxed);
-                            let start = s2.loop_start.load(Ordering::Relaxed);
-                            if len > 0 && pos >= start + len {
-                                pos = start + (pos - start) % len;
-                            }
-                            s2.played.store(pos, Ordering::Relaxed);
-                            if let Ok(mut c) = meter_tx.write_chunk(got.min(meter_tx.slots())) {
-                                let (a, b) = c.as_mut_slices();
-                                let al = a.len();
-                                a.copy_from_slice(&scratch[..al]);
-                                let bl = b.len();
-                                b.copy_from_slice(&scratch[al..al + bl]);
-                                c.commit_all();
-                            }
-                        }
-                    },
-                    |e| eprintln!("audio stream error: {e}"),
-                    None,
-                )
+            config.buffer_size = buffer_size(wanted.buffer, sizes);
+            s.device_rate.store(config.sample_rate, Ordering::Relaxed);
+            let stream = open_stream(&device, config, &s, &state)
+                .or_else(|e| {
+                    // The device may refuse a fixed buffer size it did not report.
+                    if config.buffer_size == cpal::BufferSize::Default {
+                        return Err(e);
+                    }
+                    config.buffer_size = cpal::BufferSize::Default;
+                    open_stream(&device, config, &s, &state)
+                })
                 .ok()?;
             stream.play().ok()?;
             *s.error.lock().unwrap() = None;

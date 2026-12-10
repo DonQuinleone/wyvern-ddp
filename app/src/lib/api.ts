@@ -38,6 +38,7 @@ export const api = {
   setMeterReset: (onPlay: boolean) => invoke<void>("player_set_meter_reset", { onPlay }),
   devices: () => invoke<string[]>("player_devices"),
   setDevice: (name: string | null) => invoke<void>("player_set_device", { name }),
+  setOutput: (deviceRate: boolean, buffer: number | null) => invoke<void>("player_set_output", { deviceRate, buffer }),
   status: () => invoke<{ position: number; playing: boolean; error: string | null }>("player_status"),
   writeDdp: (
     project: Project,

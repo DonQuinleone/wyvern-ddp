@@ -317,6 +317,11 @@ pub fn player_set_device(state: State<AppState>, name: Option<String>) {
     state.player.set_device(name);
 }
 
+#[tauri::command]
+pub fn player_set_output(state: State<AppState>, device_rate: bool, buffer: Option<u32>) {
+    state.player.set_output_options(device_rate, buffer);
+}
+
 #[derive(Serialize)]
 pub struct PlayerStatus {
     position: u64,

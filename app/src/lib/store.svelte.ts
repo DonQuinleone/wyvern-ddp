@@ -47,6 +47,10 @@ export interface Settings {
   projectDefaults: ProjectSettings;
   volumeDb: number;
   device: string | null;
+  /** Open the device at the project rate when it can play it, or always at its own default rate. */
+  outputRate: "project" | "device";
+  /** Frames per audio callback; null leaves it to the device. */
+  bufferSize: number | null;
   snapToFrames: boolean;
   snapToEdges: boolean;
   ripple: boolean;
@@ -156,6 +160,8 @@ export const defaultSettings = (): Settings => ({
   projectDefaults: { ...defaultProjectSettings(), columns: defaultColumns() },
   volumeDb: 0,
   device: null,
+  outputRate: "project",
+  bufferSize: null,
   snapToFrames: true,
   snapToEdges: true,
   ripple: false,
@@ -564,6 +570,7 @@ class App {
     api.setVolume(10 ** (this.settings.volumeDb / 20));
     api.setMeterReset(!this.settings.meters.keepIntegrated);
     if (this.settings.device) api.setDevice(this.settings.device);
+    this.applyOutput();
     api.setRecent(this.settings.recent).catch(() => {});
     if (this.settings.checkUpdatesAtLaunch)
       api
@@ -593,7 +600,12 @@ class App {
     this.saveSettings();
     api.setVolume(1);
     api.setDevice(null);
+    this.applyOutput();
     api.setMeterReset(true);
+  }
+
+  applyOutput() {
+    api.setOutput(this.settings.outputRate === "device", this.settings.bufferSize).catch((e) => this.notify("error", String(e)));
   }
 
   /** Asks a question with several answers; null when it is dismissed. */

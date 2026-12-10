@@ -133,6 +133,19 @@
             {#each devices as d (d)}<option value={d}>{d}</option>{/each}
           </select>
         </label>
+        <label class="row">Sample rate
+          <select bind:value={s.outputRate} onchange={() => { app.applyOutput(); save(); }}>
+            <option value="project">Project rate, when the device can play it</option>
+            <option value="device">The device's own rate</option>
+          </select>
+        </label>
+        <label class="row">Buffer size
+          <select bind:value={s.bufferSize} onchange={() => { app.applyOutput(); save(); }}>
+            <option value={null}>The device's default</option>
+            {#each [64, 128, 256, 512, 1024, 2048, 4096] as n (n)}<option value={n}>{n} frames</option>{/each}
+          </select>
+        </label>
+        <p class="note">Wyvern resamples playback when the device runs at another rate. A size the device refuses falls back to its default. Smaller buffers respond sooner but may crackle.</p>
         <h4>Transition preview</h4>
         <label class="row">Play <span class="pair">
           <input type="number" min="1" max="30" bind:value={s.transitionPre} onchange={save} /> s before,
