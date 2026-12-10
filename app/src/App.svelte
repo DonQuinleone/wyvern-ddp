@@ -6,7 +6,7 @@
   import { ask, open, save } from "@tauri-apps/plugin-dialog";
   import { api } from "./lib/api";
   import { exportsApi } from "./lib/exports";
-  import { app, KEY_ACTIONS, type Doc } from "./lib/store.svelte";
+  import { app, KEY_ACTIONS, keyName, type Doc } from "./lib/store.svelte";
   import { SPF } from "./lib/time";
   import TopBar from "./components/TopBar.svelte";
   import DiscStrip from "./components/DiscStrip.svelte";
@@ -35,6 +35,7 @@
   let split = $state(Number(localStorage.getItem("split") ?? 0.48));
   let report = $state<{ title: string; result: Verification; dir: string } | null>(null);
   const doc = $derived(app.doc);
+  const keyHint = (id: string) => (app.settings.keys[id] ? ` (${keyName(app.settings.keys[id])})` : "");
 
   $effect(() => {
     document.documentElement.dataset.theme = app.theme;
@@ -338,6 +339,8 @@
     "zoom-in": () => timeline.zoom(0.6),
     "zoom-out": () => timeline.zoom(1 / 0.6),
     "zoom-fit": () => timeline.zoomFit(),
+    "wave-taller": () => doc && (doc.view.amp = Math.min(16, doc.view.amp * 1.5)),
+    "wave-shorter": () => doc && (doc.view.amp = Math.max(0.25, doc.view.amp / 1.5)),
     theme: () => {
       app.settings.theme = app.theme === "dark" ? "light" : "dark";
       app.saveSettings();
@@ -375,8 +378,8 @@
       delete: () => deleteSelection(e),
       mute: () => doc.selection.kind === "clips" && timeline.toggleMute(doc.selection.ids),
       "track-end": () => endTrackAt(Math.round(doc.playhead / SPF)),
-      "wave-taller": () => (doc.view.amp = Math.min(16, doc.view.amp * 1.5)),
-      "wave-shorter": () => (doc.view.amp = Math.max(0.25, doc.view.amp / 1.5)),
+      "wave-taller": commands["wave-taller"],
+      "wave-shorter": commands["wave-shorter"],
       "nudge-left": () => timeline.nudge(e.shiftKey ? -75 : -1),
       "nudge-right": () => timeline.nudge(e.shiftKey ? 75 : 1),
       deselect: () => (doc.selection = { kind: "none" }),
@@ -484,6 +487,9 @@
           <button class="ghost icon" title="Zoom out" onclick={commands["zoom-out"]}><Icon name="zoomout" /></button>
           <button class="ghost icon" title="Zoom in" onclick={commands["zoom-in"]}><Icon name="zoomin" /></button>
           <button class="ghost icon" title="Zoom to fit" onclick={commands["zoom-fit"]}><Icon name="fit" /></button>
+          <span class="sep"></span>
+          <button class="ghost icon" title="Shorter waveforms{keyHint('wave-shorter')}" onclick={commands["wave-shorter"]}><Icon name="shorter" /></button>
+          <button class="ghost icon" title="Taller waveforms{keyHint('wave-taller')}" onclick={commands["wave-taller"]}><Icon name="taller" /></button>
           <span class="sep"></span>
           <button class="primary" onclick={() => (app.dialog = "ddp")} disabled={!doc?.project.tracks.length}><Icon name="disc" size={14} /> Write DDP</button>
         </div>

@@ -15,6 +15,9 @@
   const FLAGS = 24;
   const TOP = RULER + FLAGS;
   const EDGE = 6;
+  // The clip gain line spans the inspector's range, top to bottom of the waveform area.
+  const GAIN_MAX = 24;
+  const GAIN_MIN = -60;
 
   let host: HTMLDivElement;
   let canvas: HTMLCanvasElement;
@@ -25,6 +28,8 @@
   const loading = new Set<string>();
   let hover = $state<string>("");
   let menu = $state<{ x: number; y: number; items: MenuItem[] } | null>(null);
+  /** The clip whose gain line is being dragged, for the readout. */
+  let gainDrag = $state<number | null>(null);
 
   const doc = $derived(app.doc);
   // Lanes share the available height, so a single-lane disc gets a tall, readable waveform.
@@ -54,6 +59,9 @@
   const xOf = (s: number) => (s - doc!.view.start) / doc!.view.spp;
   const sOf = (x: number) => doc!.view.start + x * doc!.view.spp;
   const laneY = (i: number) => TOP + i * LANE;
+  /** Height of the waveform area of a clip, below its 16-pixel header. */
+  const waveH = () => LANE - 9 - 18;
+  const gainY = (gain: number, top: number) => top + 16 + (waveH() * (GAIN_MAX - Math.max(GAIN_MIN, Math.min(GAIN_MAX, gain)))) / (GAIN_MAX - GAIN_MIN);
 
   function cssVar(name: string) {
     return getComputedStyle(host).getPropertyValue(name).trim();
@@ -200,7 +208,25 @@
         }
         g.stroke();
       }
+      // Gain line.
+      const gy = Math.round(gainY(clip.gain_db, y)) + 0.5;
+      g.fillStyle = gainDrag === clip.id ? c.accent : c.text;
+      g.globalAlpha = gainDrag === clip.id ? 1 : 0.3;
+      g.fillRect(x0, gy - 0.5, x1 - x0, 1);
       g.globalAlpha = 1;
+      if (gainDrag === clip.id) {
+        const text = `${clip.gain_db > 0 ? "+" : ""}${clip.gain_db.toFixed(1)} dB`;
+        g.font = "500 11px 'IBM Plex Mono'";
+        const tw = g.measureText(text).width + 10;
+        const tx = Math.max(x0, 0) + 7;
+        const ty = gy - 20 < y + 16 ? gy + 4 : gy - 20;
+        g.fillStyle = c.accent;
+        g.beginPath();
+        g.roundRect(tx, ty, tw, 16, 3);
+        g.fill();
+        g.fillStyle = "#11131a";
+        g.fillText(text, tx + 5, ty + 12);
+      }
       g.restore();
       // Clip header.
       g.fillStyle = muted ? c.faint : c.text;
@@ -364,6 +390,7 @@
     void doc?.selection;
     void doc?.loop;
     void doc?.cycle;
+    void gainDrag;
     void waveVersion;
     void width;
     void height;
@@ -412,7 +439,7 @@
   // Interaction.
 
   type Hit =
-    | { kind: "clip"; clip: Clip; part: "body" | "left" | "right" | "fade-in" | "fade-out" }
+    | { kind: "clip"; clip: Clip; part: "body" | "left" | "right" | "fade-in" | "fade-out" | "gain" }
     | { kind: "start" | "pregap"; track: number }
     | { kind: "index"; track: number; index: number }
     | { kind: "end" }
@@ -449,6 +476,7 @@
         if (Math.abs(x - (x0 + xOfLen(c.fade_in.length))) <= 7) return { kind: "clip", clip: c, part: "fade-in" };
         if (Math.abs(x - (x1 - xOfLen(c.fade_out.length))) <= 7) return { kind: "clip", clip: c, part: "fade-out" };
       }
+      if (x - x0 > EDGE && x1 - x > EDGE && Math.abs(y - gainY(c.gain_db, yTop)) <= 3) return { kind: "clip", clip: c, part: "gain" };
       if (x - x0 <= EDGE) return { kind: "clip", clip: c, part: "left" };
       if (x1 - x <= EDGE) return { kind: "clip", clip: c, part: "right" };
       return { kind: "clip", clip: c, part: "body" };
@@ -459,7 +487,7 @@
   function cursorFor(h: Hit): string {
     switch (h.kind) {
       case "clip":
-        return h.part === "body" ? "grab" : "ew-resize";
+        return h.part === "body" ? "grab" : h.part === "gain" ? "ns-resize" : "ew-resize";
       case "start":
       case "pregap":
       case "index":
@@ -523,6 +551,7 @@
       } else if (!ids.includes(hit.clip.id)) {
         doc.selection = { kind: "clips", ids: [hit.clip.id] };
       }
+      if (hit.part === "gain") gainDrag = hit.clip.id;
     } else if (hit.kind === "start" || hit.kind === "pregap" || hit.kind === "index") {
       doc.selection = { kind: "track", index: hit.track };
       doc.rows = [hit.track];
@@ -596,6 +625,10 @@
             const d = end - (o.position + o.length);
             for (const oc of orig.clips) if (oc.id !== c.id && oc.position >= o.position + o.length) p.clips.find((k) => k.id === oc.id)!.position = oc.position + d;
           }
+        } else if (h.part === "gain") {
+          // Shift gives a tenth of a dB per pixel for fine changes.
+          const perPx = e.shiftKey ? 0.1 : (GAIN_MAX - GAIN_MIN) / waveH();
+          c.gain_db = Math.round(Math.max(GAIN_MIN, Math.min(GAIN_MAX, o.gain_db - (y - drag.y0) * perPx)) * 10) / 10;
         } else if (h.part === "fade-in") {
           c.fade_in.length = Math.max(0, Math.min(c.length - c.fade_out.length, Math.round(o.fade_in.length + ds)));
         } else {
@@ -650,6 +683,7 @@
   function onUp(e: PointerEvent) {
     if (!doc || !drag) return;
     canvas.releasePointerCapture(e.pointerId);
+    gainDrag = null;
     if (drag.moved && drag.hit.kind !== "ruler" && drag.hit.kind !== "lane" && drag.hit.kind !== "flags") {
       doc.canUndo = true;
       doc.project.tracks.sort((a, b) => a.start - b.start);
