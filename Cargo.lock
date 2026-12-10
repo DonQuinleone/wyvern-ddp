@@ -5619,6 +5619,7 @@ dependencies = [
  "cpal",
  "ebur128",
  "rtrb",
+ "rubato",
  "rustls",
  "serde",
  "serde_json",

@@ -1,5 +1,6 @@
 mod commands;
 mod engine;
+mod updates;
 
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
@@ -187,12 +188,11 @@ fn build_menu(app: &AppHandle) -> tauri::Result<(Menu<Wry>, Submenu<Wry>)> {
         app,
         "Help",
         true,
-        &[&item(
-            app,
-            "shortcuts",
-            "Keyboard Shortcuts",
-            Some("CmdOrCtrl+/"),
-        )?],
+        &[
+            &item(app, "shortcuts", "Keyboard Shortcuts", Some("CmdOrCtrl+/"))?,
+            &sep()?,
+            &item(app, "check-updates", "Check for Updates…", None)?,
+        ],
     )?;
     let menu = Menu::with_items(
         app,
@@ -225,6 +225,10 @@ pub fn run() {
             commands::cancel_task,
             commands::import_audio,
             commands::load_source,
+            commands::probe_rates,
+            commands::set_project_rate,
+            commands::check_updates,
+            commands::open_release,
             commands::open_project,
             commands::save_project,
             commands::validate_project,
@@ -260,7 +264,7 @@ pub fn run() {
             commands::export_csv,
             commands::backup_project,
             commands::import_cue,
-            commands::wav_markers,
+            commands::file_markers,
             set_recent,
         ])
         .run(tauri::generate_context!())
