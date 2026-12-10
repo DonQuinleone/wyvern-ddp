@@ -556,7 +556,7 @@
 {:else if app.dialog === "fades" && app.fades}
   <FadeEditor />
 {:else if app.dialog === "normalize" || app.dialog === "peaks" || app.dialog === "pauses" || app.dialog === "clip"}
-  <Analysis mode={app.dialog} onaddtrack={(f) => timeline.addTrackAt(f)} />
+  <Analysis mode={app.dialog} />
 {:else if app.dialog && (app.dialog.startsWith("export") || ["backup", "import-cue", "markers"].includes(app.dialog))}
   <Exports mode={app.dialog!} onopened={() => setTimeout(() => timeline?.zoomFit())} />
 {/if}

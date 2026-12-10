@@ -10,6 +10,7 @@ use wyvern_core::audio::analysis::{self, Pause, PeakReport};
 use wyvern_core::ddp::{self, Finding};
 use wyvern_core::export::{self, audio::AudioExportOptions, pqsheet::PqSheetOptions};
 use wyvern_core::import::{self, ImportOptions};
+use wyvern_core::pauses::{self, PauseOptions};
 use wyvern_core::project::{PROJECT_RATES, Project, Source};
 use wyvern_core::validate::{self, Issue};
 use wyvern_core::{cue, markers};
@@ -426,6 +427,22 @@ pub async fn detect_pauses(
         analysis::detect_pauses(&project, threshold_db, min_len).map_err(err)
     })
     .await
+}
+
+/// Indexes of the found pauses that would start a track with these options.
+#[tauri::command]
+pub fn select_pauses(project: Project, pauses: Vec<Pause>, options: PauseOptions) -> Vec<usize> {
+    pauses::select(&project, &pauses, &options)
+}
+
+#[tauri::command]
+pub fn apply_pauses(
+    mut project: Project,
+    pauses: Vec<Pause>,
+    options: PauseOptions,
+) -> Res<Project> {
+    pauses::apply(&mut project, &pauses, &options).map_err(err)?;
+    Ok(project)
 }
 
 fn settings_path(app: &AppHandle) -> Res<PathBuf> {

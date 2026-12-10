@@ -2,10 +2,10 @@
   import { api } from "../lib/api";
   import { app } from "../lib/store.svelte";
   import { fmtDb, msf, SPF, RATE } from "../lib/time";
-  import type { Pause, PeakReport } from "../lib/types";
+  import type { Pause, PauseOptions, PeakReport } from "../lib/types";
   import Dialog from "./Dialog.svelte";
 
-  let { mode, onaddtrack }: { mode: string; onaddtrack: (frame: number) => void } = $props();
+  let { mode }: { mode: string } = $props();
   const doc = $derived(app.doc!);
   let busy = $state(false);
 
@@ -59,9 +59,39 @@
   }
 
   // Pause detection.
-  let threshold = $state(-60);
-  let minSeconds = $state(1.5);
+  const savedPauses = JSON.parse(localStorage.getItem("pause-detection") ?? "{}");
+  let threshold = $state<number>(savedPauses.threshold ?? -60);
+  let minSeconds = $state<number>(savedPauses.minSeconds ?? 1.5);
+  let minTrack = $state<number>(savedPauses.minTrack ?? 30);
+  let keepLonger = $state<number>(savedPauses.keepLonger ?? 5);
+  let pregapMarkers = $state<boolean>(savedPauses.pregapMarkers ?? true);
+  let keepMetadata = $state<boolean>(savedPauses.keepMetadata ?? true);
+  let replace = $state(false);
   let pauses = $state<Pause[] | null>(null);
+  let kept = $state<number[]>([]);
+  const multi = $derived(doc.discCount > 1);
+  const pauseOptions = $derived<PauseOptions>({
+    min_track: Math.round(minTrack * RATE),
+    keep_longer_than: Math.round(keepLonger * RATE),
+    pregap_markers: pregapMarkers,
+    replace: replace && !multi,
+    keep_metadata: keepMetadata,
+  });
+
+  $effect(() => {
+    localStorage.setItem("pause-detection", JSON.stringify({ threshold, minSeconds, minTrack, keepLonger, pregapMarkers, keepMetadata }));
+  });
+
+  $effect(() => {
+    const found = pauses;
+    const options = pauseOptions;
+    if (!found) return;
+    api
+      .selectPauses(doc.snapshot, $state.snapshot(found), options)
+      .then((k) => (kept = k))
+      .catch((e) => app.notify("error", String(e)));
+  });
+
   async function detect() {
     busy = true;
     try {
@@ -73,14 +103,18 @@
     }
   }
 
-  function markPauses() {
+  async function markPauses() {
     if (!pauses) return;
-    const before = app.doc!.project.settings.before_track;
-    for (const p of pauses) {
-      if (p.start === 0) continue;
-      onaddtrack(Math.max(0, Math.floor(p.end / SPF) - before));
+    try {
+      const before = doc.project.tracks.length;
+      const p = await api.applyPauses(doc.snapshot, $state.snapshot(pauses), pauseOptions);
+      doc.replace(pauseOptions.replace ? "Replace tracks from pauses" : "Tracks from pauses", p);
+      const n = p.tracks.length - (pauseOptions.replace ? 0 : before);
+      app.notify("ok", pauseOptions.replace ? `The disc now has ${n} ${n === 1 ? "track" : "tracks"}.` : `Added ${n} ${n === 1 ? "track" : "tracks"}.`);
+      app.dialog = null;
+    } catch (e) {
+      app.notify("error", String(e));
     }
-    app.dialog = null;
   }
 
   $effect(() => {
@@ -108,13 +142,29 @@
     {/if}
   {:else if mode === "pauses"}
     <p class="note">Finds quiet stretches in the mix, for splitting a continuous recording into tracks.</p>
-    <label class="row">Quieter than <span class="pair"><input type="number" step="1" max="0" bind:value={threshold} /> dBFS</span></label>
-    <label class="row">For at least <span class="pair"><input type="number" step="0.1" min="0.1" bind:value={minSeconds} /> seconds</span></label>
+    <label class="row">Quieter than <span class="pair"><input type="number" step="1" max="0" bind:value={threshold} onchange={() => (pauses = null)} /> dBFS</span></label>
+    <label class="row">For at least <span class="pair"><input type="number" step="0.1" min="0.1" bind:value={minSeconds} onchange={() => (pauses = null)} /> seconds</span></label>
+    <label class="row">Shortest track <span class="pair"><input type="number" step="1" min="0" bind:value={minTrack} /> seconds</span></label>
+    <label class="row">Always split after <span class="pair"><input type="number" step="0.5" min="0" bind:value={keepLonger} /> seconds of pause</span></label>
+    <p class="hint">A pause that would leave a track shorter than the shortest track is ignored, unless the pause itself is longer than the second time.</p>
+    <label class="check"><input type="checkbox" bind:checked={pregapMarkers} /> Make each pause the next track's pause (index 00), with the track starting where the audio returns</label>
+    <label class="row">Tracks
+      <select bind:value={replace} disabled={multi}>
+        <option value={false}>Add a track at each pause</option>
+        <option value={true}>Replace the track list</option>
+      </select>
+    </label>
+    {#if multi}
+      <p class="hint">A project with several CDs can only have tracks added.</p>
+    {:else if replace}
+      <label class="check"><input type="checkbox" bind:checked={keepMetadata} /> Keep the tracks' CD-Text, ISRCs and flags, in track order</label>
+      <p class="hint">Every track marker and index is replaced. The disc's own details, such as its UPC/EAN, stay as they are.</p>
+    {/if}
     {#if pauses}
-      <p class="sum">{pauses.length} {pauses.length === 1 ? "pause" : "pauses"} found.</p>
+      <p class="sum">{pauses.length} {pauses.length === 1 ? "pause" : "pauses"} found, {kept.length} {kept.length === 1 ? "starts a track" : "start tracks"}.</p>
       <ol>
         {#each pauses as p, i (i)}
-          <li><button class="ghost" onclick={() => app.seek(p.end)}><span class="mono">{msf(Math.floor(p.start / SPF))}</span><span class="mono">to {msf(Math.floor(p.end / SPF))}</span><span class="mono">{((p.end - p.start) / RATE).toFixed(1)} s</span></button></li>
+          <li class:ignored={!kept.includes(i)}><button class="ghost" onclick={() => app.seek(p.end)}><span class="mono">{msf(Math.floor(p.start / SPF))}</span><span class="mono">to {msf(Math.floor(p.end / SPF))}</span><span class="mono">{((p.end - p.start) / RATE).toFixed(1)} s</span><span>{kept.includes(i) ? "" : "Ignored"}</span></button></li>
         {/each}
       </ol>
     {/if}
@@ -127,7 +177,7 @@
       <button class="primary" disabled={busy} onclick={scan}>Scan again</button>
     {:else}
       <button disabled={busy} onclick={detect}>{busy ? "Listening…" : "Find pauses"}</button>
-      <button class="primary" disabled={!pauses?.length} onclick={markPauses}>Add a track after each pause</button>
+      <button class="primary" disabled={!kept.length || !pauses} onclick={markPauses}>{pauseOptions.replace ? "Replace the track list" : "Add tracks"}</button>
     {/if}
   {/snippet}
 </Dialog>
@@ -177,9 +227,17 @@
     max-height: 280px;
     overflow: auto;
   }
+  .hint {
+    color: var(--faint);
+    font-size: 12px;
+    margin: -2px 0 8px;
+  }
+  .ignored {
+    opacity: 0.5;
+  }
   ol button {
     display: grid;
-    grid-template-columns: 1.5fr 1fr 1fr;
+    grid-template-columns: 1.5fr 1fr 1fr 1fr;
     width: 100%;
     text-align: left;
   }

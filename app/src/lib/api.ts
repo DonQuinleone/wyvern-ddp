@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { ImportOptions, Issue, PeakReport, Pause, Project, Source, Verification } from "./types";
+import type { ImportOptions, Issue, PeakReport, Pause, PauseOptions, Project, Source, Verification } from "./types";
 
 export interface UpdateCheck {
   current: string;
@@ -50,6 +50,10 @@ export const api = {
     invoke<[number, number]>("region_peak", { project, source, offset, length }),
   detectPauses: (project: Project, thresholdDb: number, minLen: number) =>
     invoke<Pause[]>("detect_pauses", { project, thresholdDb, minLen }),
+  selectPauses: (project: Project, pauses: Pause[], options: PauseOptions) =>
+    invoke<number[]>("select_pauses", { project, pauses, options }),
+  applyPauses: (project: Project, pauses: Pause[], options: PauseOptions) =>
+    invoke<Project>("apply_pauses", { project, pauses, options }),
   settingsLoad: () => invoke<unknown>("settings_load"),
   settingsSave: (settings: unknown) => invoke<void>("settings_save", { settings }),
   pathExists: (path: string) => invoke<boolean>("path_exists", { path }),

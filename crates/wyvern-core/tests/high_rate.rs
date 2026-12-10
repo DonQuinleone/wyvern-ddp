@@ -178,6 +178,11 @@ fn the_second_cd_of_a_96k_project_starts_with_its_own_audio() {
         .skip_while(|v| *v == 0)
         .take(20_000)
         .collect();
-    let want: Vec<i32> = second.iter().copied().skip_while(|v| *v == 0).take(20_000).collect();
+    let want: Vec<i32> = second
+        .iter()
+        .copied()
+        .skip_while(|v| *v == 0)
+        .take(20_000)
+        .collect();
     assert_eq!(got, want);
 }

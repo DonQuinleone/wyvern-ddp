@@ -252,6 +252,8 @@ pub fn run() {
             commands::find_peaks,
             commands::region_peak,
             commands::detect_pauses,
+            commands::select_pauses,
+            commands::apply_pauses,
             commands::settings_load,
             commands::settings_save,
             commands::path_exists,

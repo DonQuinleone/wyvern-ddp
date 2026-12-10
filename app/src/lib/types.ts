@@ -219,6 +219,15 @@ export interface Pause {
   end: number;
 }
 
+/** How found pauses become tracks; lengths in samples. */
+export interface PauseOptions {
+  min_track: number;
+  keep_longer_than: number;
+  pregap_markers: boolean;
+  replace: boolean;
+  keep_metadata: boolean;
+}
+
 export const emptyText = (): TextFields => ({
   title: "",
   performer: "",

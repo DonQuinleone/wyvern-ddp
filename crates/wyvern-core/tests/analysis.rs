@@ -1,8 +1,9 @@
 use std::fs;
 use std::path::Path;
 
-use wyvern_core::audio::analysis::find_peaks;
+use wyvern_core::audio::analysis::{detect_pauses, find_peaks};
 use wyvern_core::import::{ImportOptions, import_audio};
+use wyvern_core::pauses::{self, PauseOptions};
 use wyvern_core::project::{Project, ProjectSettings};
 
 /// Writes a 44.1 kHz stereo WAV of a 1 kHz sine whose level changes once per segment.
@@ -78,4 +79,36 @@ fn projects_saved_before_project_settings_still_open() {
     let p: Project = serde_json::from_value(json).unwrap();
     assert_eq!(p.settings, ProjectSettings::default());
     assert_eq!(p.settings.checksum_file, "CHECKSUM.MD5");
+}
+
+#[test]
+fn a_silent_stretch_becomes_a_track() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("set.wav");
+    write_levels(&wav, &[(0.5, 40), (0.0, 3), (0.5, 40), (0.0, 1), (0.5, 3)]);
+    let mut p = Project::default();
+    import_audio(
+        &mut p,
+        &[wav],
+        &ImportOptions::default(),
+        &dir.path().join("cache"),
+        &mut |_, _| true,
+    )
+    .unwrap();
+    let at = p.clips[0].position;
+    let s = 44_100;
+    let found = detect_pauses(&p, -60.0, s / 2).unwrap();
+    // The silence before the clip, the 3 s gap and the 1 s gap.
+    assert_eq!(found.len(), 3, "{found:?}");
+    assert_eq!(found[0].start, 0);
+    assert_eq!(found[1].start, at + 40 * s);
+    assert!((at + 43 * s..at + 43 * s + 2).contains(&found[1].end));
+
+    // The 1 s gap would leave a 3 s last track, so only the 3 s gap starts a track.
+    let opts = PauseOptions::default();
+    assert_eq!(pauses::select(&p, &found, &opts), [1]);
+    pauses::apply(&mut p, &found, &opts).unwrap();
+    assert_eq!(p.tracks.len(), 2);
+    assert_eq!(p.tracks[1].pregap, Some(((at + 40 * s) / 588) as u32));
+    assert_eq!(p.tracks[1].start, ((at + 43 * s) / 588) as u32);
 }
