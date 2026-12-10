@@ -22,7 +22,7 @@ use crate::audio::render::Render;
 use crate::cdtext::GENRES;
 use crate::error::IoContext;
 use crate::msf::{FIRST_PREGAP, SAMPLE_RATE, frames_to_samples};
-use crate::project::{PROJECT_RATES, Project};
+use crate::project::{FileTags, PROJECT_RATES, Project};
 use crate::{Error, Result};
 
 pub const SAMPLE_RATES: [u32; 8] = PROJECT_RATES;
@@ -31,7 +31,6 @@ pub const LOSSY_RATES: [u32; 2] = [44_100, 48_000];
 pub const MP3_BITRATES: [u32; 9] = [64, 96, 112, 128, 160, 192, 224, 256, 320];
 const SOFTWARE: &str = "Wyvern DDP";
 const BLOCK: usize = 16_384;
-const FLAC_BLOCK: usize = 4_096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -78,10 +77,13 @@ pub struct AudioExportOptions {
     pub write_id3: bool,
     pub write_vorbis_comments: bool,
     pub include_cover: bool,
-    /// Tokens: `{track}`, `{track:02}`, `{disc}`, `{title}`, `{performer}`, `{album}`,
-    /// `{album_performer}`, `{isrc}`, `{upc}`, `{rate}`, `{bits}`. Tracks count from 1 on
-    /// each CD of a multi-CD project.
+    /// Tokens: `{track}`, `{track:02}`, `{disc}`, `{disc_track}`, `{project}`, `{title}`,
+    /// `{performer}`, `{album}`, `{album_performer}`, `{isrc}`, `{upc}`, `{rate}`, `{bits}`.
+    /// `{track}` counts from 1 on each CD of a multi-CD project, `{disc_track}` over the
+    /// whole project.
     pub filename_template: String,
+    /// What `{project}` stands for.
+    pub project_name: String,
     pub subfolder_from_album: bool,
     /// MP3: variable bitrate at `mp3_quality`, else constant bitrate at `mp3_bitrate`.
     pub mp3_vbr: bool,
@@ -91,6 +93,8 @@ pub struct AudioExportOptions {
     pub mp3_quality: u8,
     /// Ogg Vorbis quality, -0.1 to 1.0 (the oggenc scale divided by ten).
     pub ogg_quality: f32,
+    /// FLAC compression level, 0 (fastest) to 8 (smallest), as in the reference encoder.
+    pub flac_level: u8,
     /// Tracks to export, counted over the whole project from 0; empty exports every track.
     pub only: Vec<usize>,
 }
@@ -110,11 +114,13 @@ impl Default for AudioExportOptions {
             write_vorbis_comments: true,
             include_cover: true,
             filename_template: "{track:02} {title}".into(),
+            project_name: String::new(),
             subfolder_from_album: false,
             mp3_vbr: true,
             mp3_bitrate: 320,
             mp3_quality: 0,
             ogg_quality: 0.6,
+            flac_level: 5,
             only: Vec::new(),
         }
     }
@@ -144,6 +150,12 @@ impl AudioExportOptions {
             return Err(bad(
                 path,
                 format!("{} Hz is not a supported sample rate", self.sample_rate),
+            ));
+        }
+        if self.format == AudioFormat::Flac && self.flac_level > 8 {
+            return Err(bad(
+                path,
+                format!("FLAC level {} is not between 0 and 8", self.flac_level),
             ));
         }
         match (self.format, self.bit_depth) {
@@ -179,6 +191,27 @@ struct Tags {
     /// Track number and total.
     track: Option<(u32, u32)>,
     cover: Option<(Vec<u8>, Image)>,
+    extra: FileTags,
+}
+
+impl Tags {
+    /// The lyricist, or the CD-Text songwriter when there is none.
+    fn lyricist(&self) -> &str {
+        if self.extra.lyricist.is_empty() {
+            &self.songwriter
+        } else {
+            &self.extra.lyricist
+        }
+    }
+
+    /// The songwriter, or the lyricist when there is none.
+    fn writer(&self) -> &str {
+        if self.songwriter.is_empty() {
+            &self.extra.lyricist
+        } else {
+            &self.songwriter
+        }
+    }
 }
 
 pub(crate) fn album_genre(project: &Project) -> String {
@@ -218,12 +251,14 @@ fn disc_tags(project: &Project, opts: &AudioExportOptions) -> Result<Tags> {
         upc: project.disc().upc.unwrap_or_default(),
         year: project.album.year.trim().to_string(),
         cover: load_cover(project, opts)?,
+        extra: trimmed(&project.album.tags),
         ..Default::default()
     })
 }
 
 fn track_tags(project: &Project, i: usize, opts: &AudioExportOptions) -> Result<Tags> {
     let disc = project.disc();
+    let extra = trimmed(&project.tracks[i].tags.or(&project.album.tags));
     let t = &project.tracks[i].text;
     let a = &project.album.text;
     let performer = if t.performer.is_empty() {
@@ -246,7 +281,16 @@ fn track_tags(project: &Project, i: usize, opts: &AudioExportOptions) -> Result<
         year: project.album.year.trim().to_string(),
         track: Some((i as u32 + 1, disc.tracks.len() as u32)),
         cover: load_cover(project, opts)?,
+        extra,
     })
+}
+
+fn trimmed(tags: &FileTags) -> FileTags {
+    let mut t = tags.clone();
+    for f in t.fields_mut() {
+        *f = f.trim().to_string();
+    }
+    t
 }
 
 /// Expands the file name template for track `track_index` of the project and appends the
@@ -254,16 +298,23 @@ fn track_tags(project: &Project, i: usize, opts: &AudioExportOptions) -> Result<
 pub fn render_filename(project: &Project, track_index: usize, opts: &AudioExportOptions) -> String {
     let k = project.disc_of_track(track_index);
     let first = project.disc_spans()[k].tracks.start;
-    filename(&project.disc_project(k), track_index - first, k + 1, opts)
+    filename(
+        &project.disc_project(k),
+        track_index - first,
+        (k + 1, track_index + 1),
+        opts,
+    )
 }
 
-/// The file name of track `track_index` of a single CD, number `disc_number` of its project.
+/// The file name of track `track_index` of a single CD; `numbers` are that CD's number in its
+/// project and the track's number counted over the whole project.
 fn filename(
     project: &Project,
     track_index: usize,
-    disc_number: usize,
+    numbers: (usize, usize),
     opts: &AudioExportOptions,
 ) -> String {
+    let (disc_number, project_track) = numbers;
     let disc = project.disc();
     let track = project.tracks.get(track_index);
     let text = |f: fn(&crate::cdtext::TextFields) -> &String| {
@@ -278,6 +329,8 @@ fn filename(
         Some(match name {
             "track" => number(n, spec),
             "disc" => number(disc_number, spec),
+            "disc_track" => number(project_track, spec),
+            "project" => opts.project_name.clone(),
             "title" => text(|t| &t.title),
             "performer" => {
                 let p = text(|t| &t.performer);
@@ -421,18 +474,17 @@ pub fn export_tracks(
     let discs: Vec<Project> = (0..project.disc_count())
         .map(|k| project.disc_project(k))
         .collect();
-    // (CD, track on that CD) for every track of the project.
-    let tracks: Vec<(usize, usize)> = discs
+    // (track over the project, (CD, track on that CD)) for every track exported.
+    let tracks: Vec<(usize, (usize, usize))> = discs
         .iter()
         .enumerate()
         .flat_map(|(k, d)| (0..d.tracks.len()).map(move |i| (k, i)))
         .enumerate()
         .filter(|(n, _)| opts.only.is_empty() || opts.only.contains(n))
-        .map(|(_, t)| t)
         .collect();
     let regions = tracks
         .iter()
-        .map(|&(k, i)| track_region(&discs[k], i, opts))
+        .map(|&(_, (k, i))| track_region(&discs[k], i, opts))
         .collect::<Result<Vec<_>>>()?;
     let total: u64 = regions
         .iter()
@@ -441,9 +493,9 @@ pub fn export_tracks(
     let mut done = 0u64;
     let mut used = HashSet::new();
     let mut paths = Vec::new();
-    for (&(k, i), (from, to)) in tracks.iter().zip(regions) {
+    for (&(n, (k, i)), (from, to)) in tracks.iter().zip(regions) {
         let disc = &discs[k];
-        let name = filename(disc, i, k + 1, opts);
+        let name = filename(disc, i, (k + 1, n + 1), opts);
         let path = dir.join(unique_name(&name, &mut used));
         let tags = track_tags(disc, i, opts)?;
         let len = to.saturating_sub(from) as u64;
@@ -807,6 +859,28 @@ impl Sink for AiffSink {
     }
 }
 
+/// Encoder settings and block size close to the reference encoder's level 0 to 8.
+fn flac_config(level: u8) -> (flacenc::config::Encoder, usize) {
+    let mut c = flacenc::config::Encoder::default();
+    let block = if level <= 2 { 1_152 } else { 4_096 };
+    c.block_size = block;
+    let stereo = !matches!(level, 0 | 3);
+    c.stereo_coding.use_leftside = stereo;
+    c.stereo_coding.use_rightside = stereo;
+    c.stereo_coding.use_midside = stereo;
+    c.subframe_coding.use_lpc = level >= 3;
+    c.subframe_coding.qlpc.lpc_order = match level {
+        0..=3 => 6,
+        4 | 5 => 8,
+        6 => 10,
+        _ => 12,
+    };
+    if matches!(level, 2 | 8) {
+        c.subframe_coding.fixed.order_sel = flacenc::config::OrderSel::BitCount;
+    }
+    (c, block)
+}
+
 /// Streams FLAC frames, then fills in STREAMINFO once totals and the MD5 are known.
 struct FlacSink {
     path: PathBuf,
@@ -819,6 +893,7 @@ struct FlacSink {
     pending: Vec<i32>,
     frame_number: usize,
     frame_sizes: (usize, usize),
+    block: usize,
 }
 
 impl FlacSink {
@@ -826,9 +901,8 @@ impl FlacSink {
         let flac_err = |e: &dyn std::fmt::Display| bad(path, format!("FLAC encoder: {e}"));
         let bits = opts.bit_depth as usize;
         let info = StreamInfo::new(opts.sample_rate as usize, 2, bits).map_err(|e| flac_err(&e))?;
-        let config = flacenc::config::Encoder::default()
-            .into_verified()
-            .map_err(|(_, e)| flac_err(&e))?;
+        let (config, block) = flac_config(opts.flac_level);
+        let config = config.into_verified().map_err(|(_, e)| flac_err(&e))?;
 
         let mut blocks: Vec<(u8, Vec<u8>)> = Vec::new();
         if opts.write_vorbis_comments {
@@ -859,11 +933,12 @@ impl FlacSink {
             quantizer: quantizer(opts),
             config,
             info,
-            framebuf: FrameBuf::with_size(2, FLAC_BLOCK).map_err(|e| flac_err(&e))?,
+            framebuf: FrameBuf::with_size(2, block).map_err(|e| flac_err(&e))?,
             context: Context::new(bits, 2),
-            pending: Vec::with_capacity(4 * FLAC_BLOCK),
+            pending: Vec::with_capacity(4 * block),
             frame_number: 0,
             frame_sizes: (usize::MAX, 0),
+            block,
         })
     }
 
@@ -899,7 +974,7 @@ impl Sink for FlacSink {
             let v = self.quantizer.quantize(s);
             self.pending.push(v);
         }
-        let block = 2 * FLAC_BLOCK;
+        let block = 2 * self.block;
         let mut at = 0;
         let pending = std::mem::take(&mut self.pending);
         while pending.len() - at >= block {
@@ -918,7 +993,7 @@ impl Sink for FlacSink {
         let path = self.path.clone();
         let err = |e: &dyn std::fmt::Display| bad(&path, format!("FLAC encoder: {e}"));
         let mut info = self.info.clone();
-        info.set_block_sizes(FLAC_BLOCK, FLAC_BLOCK)
+        info.set_block_sizes(self.block, self.block)
             .map_err(|e| err(&e))?;
         if self.frame_number > 0 {
             info.set_frame_sizes(self.frame_sizes.0, self.frame_sizes.1)
@@ -1164,13 +1239,17 @@ fn axml(isrc: &str) -> String {
 /// `INFO` list body (the caller wraps it in a `LIST` chunk).
 fn riff_info(tags: &Tags) -> Vec<u8> {
     let track = tags.track.map(|(n, _)| n.to_string()).unwrap_or_default();
-    let fields: [(&[u8; 4], &str); 8] = [
+    let fields: [(&[u8; 4], &str); 12] = [
         (b"INAM", &tags.title),
         (b"IART", &tags.performer),
         (b"IPRD", &tags.album),
+        (b"IWRI", tags.writer()),
+        (b"IMUS", &tags.composer),
         (b"ICMT", &tags.message),
         (b"IGNR", &tags.genre),
         (b"ICRD", &tags.year),
+        (b"ICOP", &tags.extra.copyright),
+        (b"ILNG", &tags.extra.language),
         (b"ITRK", &track),
         (b"ISFT", SOFTWARE),
     ];
@@ -1186,7 +1265,7 @@ fn riff_info(tags: &Tags) -> Vec<u8> {
 }
 
 fn id3_tag(tags: &Tags, path: &Path) -> Result<Vec<u8>> {
-    use id3::frame::{Comment, ExtendedText, Picture, PictureType};
+    use id3::frame::{Comment, ExtendedText, Lyrics, Picture, PictureType};
     use id3::{Frame, Tag, TagLike, Version};
     let mut t = Tag::new();
     let set = |t: &mut Tag, id: &str, v: &str| {
@@ -1198,11 +1277,43 @@ fn id3_tag(tags: &Tags, path: &Path) -> Result<Vec<u8>> {
     set(&mut t, "TPE1", &tags.performer);
     set(&mut t, "TALB", &tags.album);
     set(&mut t, "TPE2", &tags.album_performer);
-    set(&mut t, "TEXT", &tags.songwriter);
+    set(&mut t, "TEXT", tags.lyricist());
     set(&mut t, "TCOM", &tags.composer);
     set(&mut t, "TCON", &tags.genre);
     set(&mut t, "TSRC", &tags.isrc);
     set(&mut t, "TDRC", &tags.year);
+    let x = &tags.extra;
+    for (id, value) in [
+        ("TIT3", &x.subtitle),
+        ("TPE3", &x.conductor),
+        ("TPE4", &x.remixer),
+        ("TPUB", &x.publisher),
+        ("TCOP", &x.copyright),
+        ("TMOO", &x.mood),
+        ("TIT1", &x.content_group),
+        ("TBPM", &x.bpm),
+        ("TKEY", &x.key),
+        ("TLAN", &x.language),
+        ("TOPE", &x.original_artist),
+        ("TOAL", &x.original_album),
+        ("TOLY", &x.original_lyricist),
+        ("TDOR", &x.original_year),
+    ] {
+        set(&mut t, id, value);
+    }
+    if !x.lyrics.is_empty() {
+        let lang = &x.language;
+        t.add_frame(Lyrics {
+            // ID3 wants a three-letter ISO 639-2 code; XXX marks it unknown.
+            lang: if lang.len() == 3 && lang.chars().all(|c| c.is_ascii_alphabetic()) {
+                lang.to_ascii_lowercase()
+            } else {
+                "XXX".into()
+            },
+            description: String::new(),
+            text: x.lyrics.clone(),
+        });
+    }
     if let Some((n, total)) = tags.track {
         t.set_track(n);
         t.set_total_tracks(total);
@@ -1247,7 +1358,7 @@ fn comment_fields(tags: &Tags) -> Vec<(&'static str, String)> {
         ("ARTIST", tags.performer.clone()),
         ("ALBUM", tags.album.clone()),
         ("ALBUMARTIST", tags.album_performer.clone()),
-        ("LYRICIST", tags.songwriter.clone()),
+        ("LYRICIST", tags.lyricist().to_string()),
         ("COMPOSER", tags.composer.clone()),
         ("ARRANGER", tags.arranger.clone()),
         ("COMMENT", tags.message.clone()),
@@ -1257,6 +1368,21 @@ fn comment_fields(tags: &Tags) -> Vec<(&'static str, String)> {
         ("TRACKNUMBER", track),
         ("TRACKTOTAL", total),
         ("BARCODE", tags.upc.clone()),
+        ("SUBTITLE", tags.extra.subtitle.clone()),
+        ("CONDUCTOR", tags.extra.conductor.clone()),
+        ("REMIXER", tags.extra.remixer.clone()),
+        ("PUBLISHER", tags.extra.publisher.clone()),
+        ("COPYRIGHT", tags.extra.copyright.clone()),
+        ("MOOD", tags.extra.mood.clone()),
+        ("GROUPING", tags.extra.content_group.clone()),
+        ("BPM", tags.extra.bpm.clone()),
+        ("KEY", tags.extra.key.clone()),
+        ("LANGUAGE", tags.extra.language.clone()),
+        ("LYRICS", tags.extra.lyrics.clone()),
+        ("ORIGINALARTIST", tags.extra.original_artist.clone()),
+        ("ORIGINALALBUM", tags.extra.original_album.clone()),
+        ("ORIGINALLYRICIST", tags.extra.original_lyricist.clone()),
+        ("ORIGINALYEAR", tags.extra.original_year.clone()),
     ]
     .into_iter()
     .filter(|(_, v)| !v.is_empty())

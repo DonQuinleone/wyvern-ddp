@@ -64,6 +64,9 @@ pub fn open(source: &Source) -> Result<PcmReader> {
         path: source.path.clone(),
         reason: "needs conversion before use".into(),
     })?;
+    if let Some(right) = &source.right {
+        return pcm::open_pair(&source.path, right);
+    }
     let map = if source.raw_offset.is_some() {
         ChannelMap::Both
     } else {

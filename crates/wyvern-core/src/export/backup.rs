@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use super::audio::{sanitize, unique_name};
 use crate::error::IoContext;
-use crate::project::{EXTENSION, Project};
+use crate::project::{EXTENSION, Project, Source};
 use crate::{Error, Result};
 
 fn copy(from: &Path, to: &Path, progress: &mut dyn FnMut(u64) -> bool) -> Result<()> {
@@ -44,7 +44,12 @@ pub fn backup_project(
     let audio = dir.join("Audio");
     fs::create_dir_all(&audio).at(&audio)?;
 
-    let mut originals: Vec<PathBuf> = project.sources.iter().map(|s| s.path.clone()).collect();
+    let mut originals: Vec<PathBuf> = project
+        .sources
+        .iter()
+        .flat_map(Source::files)
+        .cloned()
+        .collect();
     let disc_albums = project.tracks.iter().filter_map(|t| t.new_disc.as_ref());
     originals.extend(
         std::iter::once(&project.album)
@@ -82,6 +87,9 @@ pub fn backup_project(
     let mut backup = project.clone();
     for s in &mut backup.sources {
         s.path = copies[&s.path].clone();
+        if let Some(r) = &mut s.right {
+            *r = copies[&*r].clone();
+        }
     }
     let disc_albums = backup.tracks.iter_mut().filter_map(|t| t.new_disc.as_mut());
     for a in std::iter::once(&mut backup.album).chain(disc_albums) {

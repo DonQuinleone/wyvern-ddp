@@ -33,6 +33,76 @@ pub struct Album {
     pub cover: Option<PathBuf>,
     /// Release year, written to file tags only.
     pub year: String,
+    /// Tags for exported files that every track takes unless it sets its own.
+    #[serde(skip_serializing_if = "FileTags::is_empty")]
+    pub tags: FileTags,
+}
+
+/// Text written only into the tags of exported files, never onto the disc.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FileTags {
+    pub subtitle: String,
+    pub conductor: String,
+    pub remixer: String,
+    pub lyricist: String,
+    pub publisher: String,
+    pub copyright: String,
+    pub mood: String,
+    pub content_group: String,
+    /// Tempo in beats per minute.
+    pub bpm: String,
+    /// Musical key, such as "Am".
+    pub key: String,
+    /// ISO 639-2 code, such as "eng".
+    pub language: String,
+    pub lyrics: String,
+    pub original_artist: String,
+    pub original_album: String,
+    pub original_lyricist: String,
+    pub original_year: String,
+}
+
+impl FileTags {
+    pub(crate) fn fields_mut(&mut self) -> [&mut String; 16] {
+        [
+            &mut self.subtitle,
+            &mut self.conductor,
+            &mut self.remixer,
+            &mut self.lyricist,
+            &mut self.publisher,
+            &mut self.copyright,
+            &mut self.mood,
+            &mut self.content_group,
+            &mut self.bpm,
+            &mut self.key,
+            &mut self.language,
+            &mut self.lyrics,
+            &mut self.original_artist,
+            &mut self.original_album,
+            &mut self.original_lyricist,
+            &mut self.original_year,
+        ]
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.clone()
+            .fields_mut()
+            .iter()
+            .all(|f| f.trim().is_empty())
+    }
+
+    /// These tags, with `fallback`'s value wherever one is empty.
+    pub fn or(&self, fallback: &FileTags) -> FileTags {
+        let mut out = self.clone();
+        let mut fallback = fallback.clone();
+        for (f, b) in out.fields_mut().into_iter().zip(fallback.fields_mut()) {
+            if f.trim().is_empty() {
+                *f = std::mem::take(b);
+            }
+        }
+        out
+    }
 }
 
 impl Default for Album {
@@ -46,6 +116,7 @@ impl Default for Album {
             master_id: String::new(),
             cover: None,
             year: String::new(),
+            tags: FileTags::default(),
         }
     }
 }
@@ -88,6 +159,16 @@ pub struct Source {
     /// Raw 16-bit stereo data at this byte offset (DDP IMAGE.DAT), instead of a parsed file.
     #[serde(default)]
     pub raw_offset: Option<u64>,
+    /// The right channel of a pair of mono files, whose left channel is `path`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right: Option<PathBuf>,
+}
+
+impl Source {
+    /// The files the source is read from.
+    pub fn files(&self) -> impl Iterator<Item = &PathBuf> {
+        std::iter::once(&self.path).chain(&self.right)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -197,6 +278,8 @@ pub struct Track {
     /// Audio before index 01 of a CD's first track is a deliberate hidden track (in index 00).
     #[serde(default)]
     pub hidden_audio: bool,
+    #[serde(default, skip_serializing_if = "FileTags::is_empty")]
+    pub tags: FileTags,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -250,6 +333,13 @@ pub struct ProjectSettings {
     pub checksum_file: String,
     pub upc_on_every_entry: bool,
     pub pq_notes: String,
+    /// File name of the PQ sheet PDF without the extension; `{folder}` is the DDP folder's name.
+    pub pq_sheet_name: String,
+    /// TPDF dither when the DDP is rendered to 16 bits; without it samples are rounded.
+    pub ddp_dither: bool,
+    /// CD-Text language code and character set a new project starts with.
+    pub cdtext_language: u8,
+    pub cdtext_charset: Charset,
     /// Track table columns shown; missing keys fall back to the app's defaults.
     pub columns: std::collections::BTreeMap<String, bool>,
     /// Track table column keys in display order; columns not listed follow in their usual order.
@@ -271,6 +361,10 @@ impl Default for ProjectSettings {
             checksum_file: "CHECKSUM.MD5".into(),
             upc_on_every_entry: true,
             pq_notes: String::new(),
+            pq_sheet_name: "{folder} PQ sheet".into(),
+            ddp_dither: true,
+            cdtext_language: LANGUAGE_ENGLISH,
+            cdtext_charset: Charset::Latin1,
             columns: Default::default(),
             column_order: Vec::new(),
         }
@@ -507,8 +601,10 @@ impl Project {
         }
         let base = path.parent().unwrap_or(Path::new("."));
         for s in &mut p.sources {
-            if s.path.is_relative() {
-                s.path = base.join(&s.path);
+            for f in std::iter::once(&mut s.path).chain(&mut s.right) {
+                if f.is_relative() {
+                    *f = base.join(&*f);
+                }
             }
             // A conversion cache from another machine or a cleared cache is rebuilt on demand.
             if s.converted.as_ref().is_some_and(|c| !c.exists()) {
@@ -530,8 +626,10 @@ impl Project {
         let mut p = self.clone();
         if let Some(base) = path.parent() {
             for s in &mut p.sources {
-                if let Ok(rel) = s.path.strip_prefix(base) {
-                    s.path = rel.to_path_buf();
+                for f in std::iter::once(&mut s.path).chain(&mut s.right) {
+                    if let Ok(rel) = f.strip_prefix(base) {
+                        *f = rel.to_path_buf();
+                    }
                 }
             }
             let albums = std::iter::once(&mut p.album)

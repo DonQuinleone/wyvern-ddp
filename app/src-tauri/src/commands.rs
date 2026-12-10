@@ -10,6 +10,7 @@ use wyvern_core::audio::analysis::{self, Pause, PeakReport};
 use wyvern_core::ddp::{self, Finding};
 use wyvern_core::export::{self, audio::AudioExportOptions, pqsheet::PqSheetOptions};
 use wyvern_core::import::{self, ImportOptions};
+use wyvern_core::pauses::{self, PauseOptions};
 use wyvern_core::project::{PROJECT_RATES, Project, Source};
 use wyvern_core::validate::{self, Issue};
 use wyvern_core::{cue, markers};
@@ -99,6 +100,14 @@ pub async fn import_audio(
         Ok(project)
     })
     .await
+}
+
+/// Pairs of mono files among `paths` that hold left and right, as (left, right) indexes.
+#[tauri::command]
+pub async fn stereo_pairs(paths: Vec<PathBuf>) -> Vec<(usize, usize)> {
+    tauri::async_runtime::spawn_blocking(move || import::stereo_pairs(&paths))
+        .await
+        .unwrap_or_default()
 }
 
 /// Sample rate of each file, or `None` where the file cannot be read.
@@ -210,10 +219,11 @@ pub fn next_isrc(value: String, by: u32) -> Option<String> {
 /// Waveform overview of a source: 4 signed bytes (min/max left, min/max right) per 256 samples.
 #[tauri::command]
 pub async fn waveform(app: AppHandle, source: Source) -> Res<Response> {
-    let key = source
-        .converted
-        .clone()
-        .unwrap_or_else(|| source.path.clone());
+    let key = match (&source.converted, &source.right) {
+        (Some(c), _) => c.clone(),
+        (None, Some(r)) => format!("{}|{}", source.path.display(), r.display()).into(),
+        (None, None) => source.path.clone(),
+    };
     if let Some(w) = app.state::<AppState>().waveforms.lock().unwrap().get(&key) {
         return Ok(Response::new(w.to_vec()));
     }
@@ -441,6 +451,22 @@ pub async fn detect_pauses(
         analysis::detect_pauses(&project, threshold_db, min_len).map_err(err)
     })
     .await
+}
+
+/// Indexes of the found pauses that would start a track with these options.
+#[tauri::command]
+pub fn select_pauses(project: Project, pauses: Vec<Pause>, options: PauseOptions) -> Vec<usize> {
+    pauses::select(&project, &pauses, &options)
+}
+
+#[tauri::command]
+pub fn apply_pauses(
+    mut project: Project,
+    pauses: Vec<Pause>,
+    options: PauseOptions,
+) -> Res<Project> {
+    pauses::apply(&mut project, &pauses, &options).map_err(err)?;
+    Ok(project)
 }
 
 fn settings_path(app: &AppHandle) -> Res<PathBuf> {

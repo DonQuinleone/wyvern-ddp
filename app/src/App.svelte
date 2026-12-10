@@ -37,7 +37,7 @@
   /** What a drag over the window would do if dropped there. */
   let dropping = $state<"audio" | "cover" | null>(null);
   let split = $state(Number(localStorage.getItem("split") ?? 0.48));
-  let report = $state<{ title: string; result: Verification; dir: string } | null>(null);
+  let report = $state<{ title: string; result: Verification; dir: string; onopen?: () => void } | null>(null);
   const doc = $derived(app.doc);
   const keyHint = (id: string) => (app.settings.keys[id] ? ` (${keyName(app.settings.keys[id])})` : "");
 
@@ -75,9 +75,11 @@
       if (rate == null) return;
       const markers = await useMarkers(paths);
       if (markers == null) return;
+      const pairs = await joinPairs(paths);
+      if (pairs == null) return;
       let project = d.snapshot;
       if (rate !== project.settings.sample_rate) project = await api.setProjectRate(project, rate);
-      const p = await api.importAudio(project, paths, { ...d.importOptions, markers_to_tracks: markers });
+      const p = await api.importAudio(project, paths, { ...d.importOptions, markers_to_tracks: markers, join_pairs: pairs });
       d.replace("Add audio", p);
       timeline?.zoomFit();
       app.notify("ok", `Added ${paths.length} ${paths.length === 1 ? "file" : "files"}.`);
@@ -114,6 +116,24 @@
       settled = a.checked;
     }
     return rate;
+  }
+
+  /** Whether mono files named as left and right channels become stereo clips; null cancels. */
+  async function joinPairs(paths: string[]): Promise<boolean | null> {
+    const pairs = await api.stereoPairs(paths).catch(() => []);
+    if (!pairs.length) return false;
+    const a = await app.choose({
+      title: "Left and right files",
+      message: [
+        `${pairs.length === 1 ? "These mono files look" : `These ${pairs.length} pairs of mono files look`} like the left and right channels of ${pairs.length === 1 ? "a stereo recording" : "stereo recordings"}.`,
+      ],
+      list: pairs.map(([l, r]) => `${fileName(paths[l])} and ${fileName(paths[r])}`),
+      choices: [
+        { id: "separate", label: "Keep them separate" },
+        { id: "join", label: pairs.length === 1 ? "Join them into a stereo clip" : "Join each pair into a stereo clip", primary: true },
+      ],
+    });
+    return a ? a.id === "join" : null;
   }
 
   /** Whether markers inside the files start tracks, following the setting; null cancels. */
@@ -223,15 +243,33 @@
     app.rememberSession();
   }
 
+  // A damaged image opens only when the user asks for it after seeing the check.
   async function openDdp() {
     const dir = await open({ directory: true, title: "Choose a DDP folder" });
     if (!dir) return;
     try {
-      const p = await api.importDdp(dir as string);
+      const result = await api.verifyDdp(dir as string);
+      if (result.ok) return openCheckedDdp(dir as string, result);
+      report = { title: "DDP image check", result, dir: dir as string, onopen: result.project ? () => openCheckedDdp(dir as string, result) : undefined };
+    } catch (e) {
+      app.notify("error", `Could not open the DDP image: ${e}`);
+    }
+  }
+
+  async function openCheckedDdp(dir: string, result: Verification) {
+    report = null;
+    try {
+      const p = result.project ?? (await api.importDdp(dir));
       app.newDoc(p);
       app.doc!.markUnsaved();
       setTimeout(() => timeline?.zoomFit());
-      app.notify("ok", "Opened the DDP image as a new project.");
+      const sums = result.findings.filter((f) => f.level === "ok" && f.message.startsWith("MD5 ")).length;
+      const checked = !result.ok
+        ? "It has problems, shown in the check."
+        : sums
+          ? `${sums === 1 ? "Its MD5 checksum matches" : `All ${sums} MD5 checksums match`}.`
+          : "It has no MD5 checksum file, so its audio was not checked.";
+      app.notify(result.ok && sums ? "ok" : "info", `Opened the DDP image as a new project. ${checked}`);
     } catch (e) {
       app.notify("error", `Could not open the DDP image: ${e}`);
     }
@@ -572,7 +610,7 @@
 {:else if app.dialog === "fades" && app.fades}
   <FadeEditor />
 {:else if app.dialog === "normalize" || app.dialog === "peaks" || app.dialog === "pauses" || app.dialog === "clip"}
-  <Analysis mode={app.dialog} onaddtrack={(f) => timeline.addTrackAt(f)} />
+  <Analysis mode={app.dialog} />
 {:else if app.dialog && (app.dialog.startsWith("export") || ["backup", "import-cue", "markers"].includes(app.dialog))}
   <Exports mode={app.dialog!} onopened={() => setTimeout(() => timeline?.zoomFit())} />
 {/if}

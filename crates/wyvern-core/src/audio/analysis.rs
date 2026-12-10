@@ -1,6 +1,6 @@
 //! Level analysis: sample and true peaks, waveform overviews and pause detection.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::mix::Mixer;
 use crate::Result;
@@ -217,7 +217,7 @@ pub fn first_audio(project: &Project, from: u64, to: u64) -> Result<Option<u64>>
     Ok(None)
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Pause {
     pub start: u64,
     pub end: u64,

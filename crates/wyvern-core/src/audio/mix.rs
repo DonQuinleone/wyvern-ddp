@@ -223,9 +223,11 @@ pub struct ProjectSource {
 
 impl ProjectSource {
     pub fn new(project: &Project) -> Result<Self> {
+        let mut quantizer = Quantizer::new(16);
+        quantizer.dither = project.settings.ddp_dither;
         Ok(Self {
             render: Render::new(project, 0, SAMPLE_RATE)?,
-            quantizer: Quantizer::new(16),
+            quantizer,
             buf: Vec::new(),
         })
     }

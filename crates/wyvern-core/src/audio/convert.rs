@@ -80,22 +80,26 @@ fn open_symphonia(path: &Path) -> Result<(Box<dyn FormatReader>, Track)> {
     Ok((format, track))
 }
 
-/// Cache file name for a source converted to `rate`, stable across runs for the same file
-/// contents on disk.
-pub fn cache_path(cache_dir: &Path, source: &Path, rate: u32) -> Result<PathBuf> {
-    let meta = std::fs::metadata(source).at(source)?;
-    let mtime = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let key = format!("{}|{}|{}|{}", source.display(), meta.len(), mtime, rate);
+/// Cache file name for a source (one file, or a left and right pair) converted to `rate`,
+/// stable across runs for the same file contents on disk.
+pub fn cache_path(cache_dir: &Path, files: &[&Path], rate: u32) -> Result<PathBuf> {
+    let mut key = String::new();
+    for f in files {
+        let meta = std::fs::metadata(f).at(f)?;
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        key.push_str(&format!("{}|{}|{}|", f.display(), meta.len(), mtime));
+    }
+    key.push_str(&rate.to_string());
     let hash: String = Md5::digest(key.as_bytes())[..8]
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    let stem = source
+    let stem = files[0]
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_default();
@@ -107,6 +111,7 @@ struct FloatWavWriter {
     path: PathBuf,
     out: BufWriter<File>,
     frames: u64,
+    rate: u32,
 }
 
 impl FloatWavWriter {
@@ -127,6 +132,7 @@ impl FloatWavWriter {
             path: path.to_path_buf(),
             out,
             frames: 0,
+            rate,
         })
     }
 
@@ -271,12 +277,33 @@ pub fn convert(
     dest: &Path,
     progress: &mut dyn FnMut(f32) -> bool,
 ) -> Result<u64> {
+    into_cache(dest, |tmp| {
+        convert_into(path, pcm, map, rate, tmp, progress)
+    })
+}
+
+/// Converts a pair of mono WAV or AIFF files to one stereo float WAV at `rate` in `dest`.
+pub fn convert_pair(
+    left: &Path,
+    right: &Path,
+    rate: u32,
+    dest: &Path,
+    progress: &mut dyn FnMut(f32) -> bool,
+) -> Result<u64> {
+    into_cache(dest, |tmp| {
+        let reader = super::pcm::open_pair(left, right)?;
+        let writer = FloatWavWriter::create(tmp, rate)?;
+        convert_pcm(reader, writer, progress)
+    })
+}
+
+/// Writes `dest` through a temporary file, so an interrupted conversion leaves no cache file.
+fn into_cache(dest: &Path, f: impl FnOnce(&Path) -> Result<u64>) -> Result<u64> {
     if let Some(dir) = dest.parent() {
         std::fs::create_dir_all(dir).at(dir)?;
     }
     let tmp = dest.with_extension("partial");
-    let result = convert_into(path, pcm, map, rate, &tmp, progress);
-    match result {
+    match f(&tmp) {
         Ok(frames) => {
             std::fs::rename(&tmp, dest).at(dest)?;
             Ok(frames)
@@ -306,6 +333,29 @@ fn split(interleaved: &[f32], ch: usize, map: ChannelMap) -> (Vec<f32>, Vec<f32>
     (l, r)
 }
 
+fn convert_pcm(
+    mut reader: PcmReader,
+    writer: FloatWavWriter,
+    progress: &mut dyn FnMut(f32) -> bool,
+) -> Result<u64> {
+    let layout = reader.layout().clone();
+    let target = writer.rate;
+    let mut conv = RateConverter::new(layout.sample_rate, target, writer)?;
+    let mut buf = vec![0f32; 2 * 65_536];
+    let mut pos = 0;
+    while pos < layout.frames {
+        let n = (layout.frames - pos).min(65_536) as usize;
+        reader.read(pos, &mut buf[..2 * n])?;
+        let (l, r) = split(&buf[..2 * n], 2, ChannelMap::Both);
+        conv.push(&l, &r)?;
+        pos += n as u64;
+        if !progress(pos as f32 / layout.frames as f32) {
+            return Err(Error::Cancelled);
+        }
+    }
+    conv.finish()
+}
+
 fn convert_into(
     path: &Path,
     pcm: Option<&PcmLayout>,
@@ -316,21 +366,8 @@ fn convert_into(
 ) -> Result<u64> {
     let writer = FloatWavWriter::create(tmp, target)?;
     if let Some(layout) = pcm {
-        let mut conv = RateConverter::new(layout.sample_rate, target, writer)?;
-        let mut reader = PcmReader::open(path, layout.clone(), map)?;
-        let mut buf = vec![0f32; 2 * 65_536];
-        let mut pos = 0;
-        while pos < layout.frames {
-            let n = (layout.frames - pos).min(65_536) as usize;
-            reader.read(pos, &mut buf[..2 * n])?;
-            let (l, r) = split(&buf[..2 * n], 2, ChannelMap::Both);
-            conv.push(&l, &r)?;
-            pos += n as u64;
-            if !progress(pos as f32 / layout.frames as f32) {
-                return Err(Error::Cancelled);
-            }
-        }
-        return conv.finish();
+        let reader = PcmReader::open(path, layout.clone(), map)?;
+        return convert_pcm(reader, writer, progress);
     }
 
     let (mut format, track) = open_symphonia(path)?;

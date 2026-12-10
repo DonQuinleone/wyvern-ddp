@@ -18,12 +18,24 @@ export interface AudioExportOptions {
   write_vorbis_comments: boolean;
   include_cover: boolean;
   filename_template: string;
+  /** What {project} stands for in file names. */
+  project_name?: string;
   subfolder_from_album: boolean;
   mp3_vbr: boolean;
   mp3_bitrate: number;
   mp3_quality: number;
   ogg_quality: number;
+  /** 0 (fastest) to 8 (smallest). */
+  flac_level: number;
   only?: number[];
+}
+
+const unsafeName = /[\\/:*?"<>|]+/g;
+
+/** The PQ sheet's file name, from the project's pattern. */
+export function pqSheetName(pattern: string, values: { folder: string; album: string; project: string }): string {
+  const name = (pattern.trim() || "{folder} PQ sheet").replace(/\{(folder|album|project)\}/g, (_, k: keyof typeof values) => values[k]);
+  return `${name.replace(unsafeName, "-").trim() || "PQ sheet"}.pdf`;
 }
 
 export const isLossy = (f: AudioFormat) => f === "mp3" || f === "ogg";
@@ -53,6 +65,7 @@ export const defaultAudioExport = (): AudioExportOptions => ({
   mp3_bitrate: 320,
   mp3_quality: 0,
   ogg_quality: 0.6,
+  flac_level: 5,
 });
 
 export const exportsApi = {

@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { ImportOptions, Issue, PeakReport, Pause, Project, Source, Verification } from "./types";
+import type { ImportOptions, Issue, PeakReport, Pause, PauseOptions, Project, Source, Verification } from "./types";
 
 export interface UpdateCheck {
   current: string;
@@ -14,6 +14,7 @@ export const api = {
     invoke<Project>("import_audio", { project, paths, options }),
   loadSource: (project: Project, path: string) => invoke<[Project, number]>("load_source", { project, path }),
   probeRates: (paths: string[]) => invoke<(number | null)[]>("probe_rates", { paths }),
+  stereoPairs: (paths: string[]) => invoke<[number, number][]>("stereo_pairs", { paths }),
   setProjectRate: (project: Project, rate: number) => invoke<Project>("set_project_rate", { project, rate }),
   checkUpdates: () => invoke<UpdateCheck>("check_updates"),
   openRelease: (url: string) => invoke<void>("open_release", { url }),
@@ -53,6 +54,10 @@ export const api = {
     invoke<[number, number]>("region_peak", { project, source, offset, length }),
   detectPauses: (project: Project, thresholdDb: number, minLen: number) =>
     invoke<Pause[]>("detect_pauses", { project, thresholdDb, minLen }),
+  selectPauses: (project: Project, pauses: Pause[], options: PauseOptions) =>
+    invoke<number[]>("select_pauses", { project, pauses, options }),
+  applyPauses: (project: Project, pauses: Pause[], options: PauseOptions) =>
+    invoke<Project>("apply_pauses", { project, pauses, options }),
   settingsLoad: () => invoke<unknown>("settings_load"),
   settingsSave: (settings: unknown) => invoke<void>("settings_save", { settings }),
   pathExists: (path: string) => invoke<boolean>("path_exists", { path }),

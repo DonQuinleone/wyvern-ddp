@@ -10,6 +10,7 @@ pub mod fade;
 pub mod import;
 pub mod markers;
 pub mod msf;
+pub mod pauses;
 pub mod project;
 pub mod validate;
 

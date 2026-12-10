@@ -205,7 +205,7 @@
       {:else if tab === "defaults"}
         <p class="note">New projects start with these. Change an open project's own settings with File, Project Settings.</p>
         <h4>Disc</h4>
-        <ProjectFields section="disc" value={s.projectDefaults} set={setDefault} columns={{ ...defaultColumns(), ...s.projectDefaults.columns }} />
+        <ProjectFields section="disc" value={s.projectDefaults} set={setDefault} columns={{ ...defaultColumns(), ...s.projectDefaults.columns }} defaults />
         <h4>Adding audio</h4>
         <ProjectFields section="spacing" value={s.projectDefaults} set={setDefault} columns={{}} />
         <h4>DDP and PQ sheet</h4>

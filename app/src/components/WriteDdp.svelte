@@ -1,7 +1,7 @@
 <script lang="ts">
   import { ask, open } from "@tauri-apps/plugin-dialog";
   import { api } from "../lib/api";
-  import { exportsApi } from "../lib/exports";
+  import { exportsApi, pqSheetName } from "../lib/exports";
   import { app } from "../lib/store.svelte";
   import { msf } from "../lib/time";
   import type { Verification } from "../lib/types";
@@ -62,7 +62,8 @@
         });
         results.push({ k, dir: d, result });
         if (s.pqSheetAfterWrite) {
-          await exportsApi.pqSheet(project, k, `${base}/${folder(k)} PQ sheet.pdf`, s).catch((e) => app.notify("error", `PQ sheet: ${e}`));
+          const pdf = pqSheetName(doc.project.settings.pq_sheet_name, { folder: folder(k), album: doc.discAlbum(k).text.title, project: doc.name });
+          await exportsApi.pqSheet(project, k, `${base}/${pdf}`, s).catch((e) => app.notify("error", `PQ sheet: ${e}`));
         }
         if (s.zipAfterWrite) {
           await exportsApi.zip(d, `${d}.zip`).catch((e) => app.notify("error", `ZIP: ${e}`));

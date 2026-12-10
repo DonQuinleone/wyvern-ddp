@@ -32,6 +32,8 @@ pub struct ImportOptions {
     pub new_lane_per_file: bool,
     /// Markers stored in WAV and AIFF files start CD tracks.
     pub markers_to_tracks: bool,
+    /// Mono files found by [`stereo_pairs`] become one stereo clip per pair.
+    pub join_pairs: bool,
 }
 
 impl Default for ImportOptions {
@@ -49,8 +51,49 @@ impl Default for ImportOptions {
             mono: ChannelMap::Both,
             new_lane_per_file: false,
             markers_to_tracks: false,
+            join_pairs: false,
         }
     }
+}
+
+/// The name of a file without its extension and a left or right channel suffix (`.L`, `_L`,
+/// `-L` or ` L`, in either case), and whether it is the left channel.
+fn channel_side(path: &Path) -> Option<(String, bool)> {
+    let stem = path.file_stem()?.to_string_lossy();
+    let mut c = stem.chars().rev();
+    let (letter, sep) = (c.next()?.to_ascii_uppercase(), c.next()?);
+    let base: String = c.rev().collect();
+    if !matches!(sep, '.' | '_' | '-' | ' ') || !matches!(letter, 'L' | 'R') || base.is_empty() {
+        return None;
+    }
+    Some((base, letter == 'L'))
+}
+
+/// Pairs of mono WAV or AIFF files among `paths` that hold the left and right channels of one
+/// recording: the same name but for the channel suffix, in the same folder, at the same rate
+/// and of the same length. Returns (left, right) indexes into `paths`.
+pub fn stereo_pairs(paths: &[PathBuf]) -> Vec<(usize, usize)> {
+    let sides: Vec<_> = paths.iter().map(|p| channel_side(p)).collect();
+    let mono = |p: &Path| pcm::probe(p).ok().flatten().filter(|l| l.channels == 1);
+    let mut pairs = Vec::new();
+    for (l, side) in sides.iter().enumerate() {
+        let Some((base, true)) = side else { continue };
+        let partner = sides.iter().enumerate().position(|(r, other)| {
+            other
+                .as_ref()
+                .is_some_and(|(b, left)| !left && b.eq_ignore_ascii_case(base))
+                && paths[r].parent() == paths[l].parent()
+                && !pairs.iter().any(|&(_, x)| x == r)
+        });
+        let Some(r) = partner else { continue };
+        if let (Some(a), Some(b)) = (mono(&paths[l]), mono(&paths[r]))
+            && a.sample_rate == b.sample_rate
+            && a.frames == b.frames
+        {
+            pairs.push((l, r));
+        }
+    }
+    pairs
 }
 
 /// Track title derived from a file name according to the options.
@@ -99,8 +142,24 @@ pub fn load_source(
     cache_dir: &Path,
     progress: &mut dyn FnMut(f32) -> bool,
 ) -> Result<u64> {
-    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-    let (info, _) = audio::probe(&path)?;
+    add_source(project, path, None, map, cache_dir, progress)
+}
+
+/// Prepares a source from one file, or from two mono files holding left and right.
+fn add_source(
+    project: &mut Project,
+    path: &Path,
+    right: Option<&Path>,
+    map: ChannelMap,
+    cache_dir: &Path,
+    progress: &mut dyn FnMut(f32) -> bool,
+) -> Result<u64> {
+    let absolute = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    let path = absolute(path);
+    let (mut info, _) = audio::probe(&path)?;
+    if right.is_some() {
+        info.channels = 2;
+    }
     let rate = project.rate();
     let mut source = Source {
         id: 0,
@@ -110,6 +169,7 @@ pub fn load_source(
         length: 0,
         channel_map: map,
         raw_offset: None,
+        right: right.map(absolute),
     };
     let frames = prepare(&mut source, rate, cache_dir, progress)?;
     if frames == 0 {
@@ -139,7 +199,8 @@ fn prepare(
         s.converted = None;
         return Ok(l.frames);
     }
-    let dest = convert::cache_path(cache_dir, &s.path, rate)?;
+    let files: Vec<&Path> = s.files().map(PathBuf::as_path).collect();
+    let dest = convert::cache_path(cache_dir, &files, rate)?;
     if let Some(l) = dest
         .exists()
         .then(|| pcm::probe(&dest))
@@ -150,6 +211,9 @@ fn prepare(
     }
     let readable = layout.is_some() || convert::probe_compressed(&s.path).is_ok();
     let frames = match (&s.converted, readable) {
+        _ if let Some(right) = &s.right => {
+            convert::convert_pair(&s.path, right, rate, &dest, progress)?
+        }
         (_, true) => convert::convert(
             &s.path,
             layout.as_ref(),
@@ -236,9 +300,22 @@ pub fn import_audio(
     cache_dir: &Path,
     progress: &mut dyn FnMut(usize, f32) -> bool,
 ) -> Result<Vec<u64>> {
+    let pairs = if opts.join_pairs {
+        stereo_pairs(paths)
+    } else {
+        Vec::new()
+    };
+    let files = paths.iter().enumerate().filter_map(|(i, p)| {
+        let right = pairs.iter().find(|(l, _)| *l == i).map(|&(_, r)| &paths[r]);
+        let paired = pairs.iter().any(|&(_, r)| r == i);
+        (!paired).then_some((p, right))
+    });
     let mut clips = Vec::new();
-    for (n, path) in paths.iter().enumerate() {
-        let source = load_source(project, path, opts.mono, cache_dir, &mut |f| progress(n, f))?;
+    for (n, (path, right)) in files.enumerate() {
+        let right = right.map(PathBuf::as_path);
+        let source = add_source(project, path, right, opts.mono, cache_dir, &mut |f| {
+            progress(n, f)
+        })?;
         let length = project.source(source).unwrap().length;
         let lane = if opts.new_lane_per_file && !project.clips.is_empty() {
             let id = project.new_id();
@@ -267,10 +344,14 @@ pub fn import_audio(
             .map(|e| frame_ceil(e) + opts.after_track)
             .filter(|p| *p < start && !first);
         let id = project.new_id();
-        let name = path
-            .file_name()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_default();
+        let base = right.and_then(|_| channel_side(path)).map(|(b, _)| b);
+        let name = match &base {
+            Some(b) => format!("{b} (L+R)"),
+            None => path
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default(),
+        };
         project.clips.push(Clip {
             id,
             source,
@@ -285,7 +366,9 @@ pub fn import_audio(
             muted: false,
         });
         let mut title = if opts.titles_from_filenames {
-            title_from_filename(path, opts)
+            let named =
+                base.map_or_else(|| path.to_path_buf(), |b| PathBuf::from(format!("{b}.wav")));
+            title_from_filename(&named, opts)
         } else {
             String::new()
         };
@@ -356,6 +439,7 @@ pub fn project_from_ddp(dir: &Path) -> Result<Project> {
         length,
         channel_map: ChannelMap::Both,
         raw_offset: Some(img.image_offset),
+        right: None,
     });
     let cid = p.new_id();
     p.clips.push(Clip {

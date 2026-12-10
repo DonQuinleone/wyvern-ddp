@@ -419,3 +419,32 @@ fn old_project_files_still_load() {
     assert_eq!(loaded.disc_project(0), loaded);
     assert_eq!(loaded.tracks, p.tracks);
 }
+
+#[test]
+fn ddp_dither_can_be_turned_off() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut p, _, samples) = album(tmp.path());
+    p.clips[0].gain_db = -3.0;
+    let image = |p: &Project, name: &str| {
+        let out = tmp.path().join(name);
+        write_ddp(p, &out, &ddp::WriteOptions::default(), &mut |_| true).unwrap();
+        let bytes = fs::read(out.join(ddp::IMAGE_FILE)).unwrap();
+        let at = p.clips[0].position as usize * 4;
+        bytes[at..at + samples[0].len() * 2]
+            .chunks(2)
+            .map(|b| i16::from_le_bytes([b[0], b[1]]) as i32)
+            .collect::<Vec<i32>>()
+    };
+    let dithered = image(&p, "dither");
+    p.settings.ddp_dither = false;
+    let plain = image(&p, "plain");
+    let gain = 10f64.powf(-3.0 / 20.0) as f32;
+    let rounded: Vec<i32> = samples[0]
+        .iter()
+        .map(|v| ((*v as f32 / 32_768.0 * gain) * 32_768.0).round() as i32)
+        .collect();
+    assert_eq!(plain, rounded);
+    let changed = dithered.iter().zip(&plain).filter(|(a, b)| a != b).count();
+    assert!(changed > samples[0].len() / 4, "{changed}");
+    assert!(dithered.iter().zip(&plain).all(|(a, b)| (a - b).abs() <= 1));
+}
