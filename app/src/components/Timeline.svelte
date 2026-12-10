@@ -6,7 +6,8 @@
   import { app } from "../lib/store.svelte";
   import { msf, SPF, RATE } from "../lib/time";
   import { trackColor } from "../lib/colors";
-  import type { Clip, FadeCurve } from "../lib/types";
+  import type { Clip } from "../lib/types";
+  import { fadePair, fadeShape, type Shape } from "../lib/fades";
   import ContextMenu, { type MenuItem } from "./ContextMenu.svelte";
 
   const RULER = 26;
@@ -57,28 +58,12 @@
     return getComputedStyle(host).getPropertyValue(name).trim();
   }
 
-  function fadeGain(curve: FadeCurve, t: number): number {
-    t = Math.min(1, Math.max(0, t));
-    switch (curve) {
-      case "linear":
-        return t;
-      case "equal-power":
-        return Math.sin((t * Math.PI) / 2);
-      case "exponential":
-        return t * t;
-      case "logarithmic":
-        return Math.sqrt(t);
-      case "s-curve":
-        return (1 - Math.cos(t * Math.PI)) / 2;
-    }
-  }
-
-  function clipGainAt(c: Clip, pos: number) {
+  function clipGainAt(c: Clip, pos: number, fadeIn: Shape, fadeOut: Shape) {
     const rel = pos - c.position;
     let g = 10 ** (c.gain_db / 20);
-    if (c.fade_in.length > 0 && rel < c.fade_in.length) g *= fadeGain(c.fade_in.curve, rel / c.fade_in.length);
+    if (c.fade_in.length > 0 && rel < c.fade_in.length) g *= fadeIn(rel / c.fade_in.length);
     const fromEnd = c.length - rel;
-    if (c.fade_out.length > 0 && fromEnd < c.fade_out.length) g *= fadeGain(c.fade_out.curve, fromEnd / c.fade_out.length);
+    if (c.fade_out.length > 0 && fromEnd < c.fade_out.length) g *= fadeOut(fromEnd / c.fade_out.length);
     return g;
   }
 
@@ -160,6 +145,8 @@
       g.fillStyle = ti >= 0 ? trackColor(ti, muted ? 0.06 : 0.16) : c.panel;
       g.fill();
       g.clip();
+      const shapeIn = fadeShape(clip.fade_in);
+      const shapeOut = fadeShape(clip.fade_out);
       const key = waveKey(clip.source);
       const w = waves.get(key);
       if (!w) ensureWave(clip.source);
@@ -176,7 +163,7 @@
           const b0 = Math.max(0, Math.floor(src0 / 256));
           const b1 = Math.min(blocks, Math.max(b0 + 1, Math.floor((src0 + spp) / 256)));
           if (b0 >= blocks) break;
-          const gain = clipGainAt(clip, t0) * doc.view.amp;
+          const gain = clipGainAt(clip, t0, shapeIn, shapeOut) * doc.view.amp;
           for (let ch = 0; ch < 2; ch++) {
             let lo = 127,
               hi = -128;
@@ -205,7 +192,7 @@
         for (let k = 0; k <= n; k++) {
           const t = k / n;
           const pos = isIn ? clip.position + t * fade.length : clip.position + clip.length - fade.length + t * fade.length;
-          const gv = fadeGain(fade.curve, isIn ? t : 1 - t);
+          const gv = (isIn ? shapeIn : shapeOut)(isIn ? t : 1 - t);
           const yy = y + 16 + (h - 18) * (1 - gv);
           if (k === 0) g.moveTo(xOf(pos), yy);
           else g.lineTo(xOf(pos), yy);
@@ -682,7 +669,23 @@
     if (h.kind === "flags" || h.kind === "ruler") addTrackAt(Math.round(snap(sOf(x)) / SPF));
     if (h.kind === "clip") {
       doc.selection = { kind: "clips", ids: [h.clip.id] };
+      const side = fadeSideAt(h.clip, h.part, sOf(x));
+      if (side) app.editFades(h.clip.id, side);
     }
+  }
+
+  /** Which fade of a clip a double-click lands on: its handles, edges, fade regions or a crossfade overlap. */
+  function fadeSideAt(c: Clip, part: string, s: number): "in" | "out" | null {
+    const p = doc!.project;
+    if (part === "fade-in" || part === "left") return "in";
+    if (part === "fade-out" || part === "right") return "out";
+    const prev = p.clips.find((k) => k.id === fadePair(p, c.id, "in").out);
+    if (prev && s <= prev.position + prev.length) return "in";
+    const next = p.clips.find((k) => k.id === fadePair(p, c.id, "out").in);
+    if (next && s >= next.position) return "out";
+    if (s - c.position < c.fade_in.length) return "in";
+    if (c.position + c.length - s < c.fade_out.length) return "out";
+    return null;
   }
 
   export function addTrackAt(frame: number) {
@@ -757,6 +760,7 @@
           },
         },
         { label: c.muted ? "Unmute clip" : "Mute clip", action: () => toggleMute(ids) },
+        { label: "Edit fades…", action: () => app.editFades(c.id, fadeSideAt(c, h.part, sOf(x)) ?? (sOf(x) < c.position + c.length / 2 ? "in" : "out")) },
         { label: "Reset gain and fades", action: () => resetLevel(ids) },
         { label: "Normalise…", action: () => (app.dialog = "normalize") },
         { sep: true },
@@ -974,9 +978,9 @@
           right.position = s;
           right.offset = c.offset + left;
           right.length = c.length - left;
-          right.fade_in = { length: 0, curve: c.fade_in.curve };
+          right.fade_in.length = 0;
           c.length = left;
-          c.fade_out = { length: 0, curve: c.fade_out.curve };
+          c.fade_out.length = 0;
           p.clips.push(right);
         }
       }

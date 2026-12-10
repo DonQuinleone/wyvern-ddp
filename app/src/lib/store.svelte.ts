@@ -22,6 +22,9 @@ export interface Settings {
   followPlayhead: boolean;
   transitionPre: number;
   transitionPost: number;
+  /** Seconds played either side of a fade when auditioning it in the fade editor. */
+  fadePre: number;
+  fadePost: number;
   autoCycle: boolean;
   previewSeconds: number;
   verifyAfterWrite: boolean;
@@ -116,6 +119,8 @@ export const defaultSettings = (): Settings => ({
   followPlayhead: true,
   transitionPre: 5,
   transitionPost: 5,
+  fadePre: 2,
+  fadePost: 2,
   autoCycle: false,
   previewSeconds: 10,
   verifyAfterWrite: true,
@@ -355,6 +360,10 @@ class App {
   meters = $state<Meters | null>(null);
   playing = $state(false);
   dialog = $state<string | null>(null);
+  /** The fade being edited in the fade editor. */
+  fades = $state<{ clip: number; side: "in" | "out" } | null>(null);
+  /** Rewrites the project on its way to the player while a fade is auditioned; never saved or undone. */
+  audition: ((p: Project) => Project) | null = null;
   systemDark = $state(true);
   private pushTimer: ReturnType<typeof setTimeout> | undefined;
   private validateTimer: ReturnType<typeof setTimeout> | undefined;
@@ -445,9 +454,8 @@ class App {
     if (d !== this.doc) return;
     clearTimeout(this.pushTimer);
     clearTimeout(this.validateTimer);
-    const push = () => api.setProject(d.snapshot).catch((e) => this.notify("error", String(e)));
-    if (now) push();
-    else this.pushTimer = setTimeout(push, 60);
+    if (now) this.push(d);
+    else this.pushTimer = setTimeout(() => this.push(d), 60);
     this.validateTimer = setTimeout(
       () =>
         api
@@ -456,6 +464,17 @@ class App {
           .catch(() => {}),
       now ? 0 : 200,
     );
+  }
+
+  /** Sends the project to the player, as the audition hears it if one is running. */
+  push(d: Doc): Promise<void> {
+    const p = this.audition ? this.audition(d.snapshot) : d.snapshot;
+    return api.setProject(p).catch((e) => this.notify("error", String(e)));
+  }
+
+  editFades(clip: number, side: "in" | "out") {
+    this.fades = { clip, side };
+    this.dialog = "fades";
   }
 
   notify(kind: Notice["kind"], text: string) {

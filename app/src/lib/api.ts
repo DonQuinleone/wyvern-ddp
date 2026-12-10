@@ -14,6 +14,8 @@ export const api = {
   checkUpc: (value: string) => invoke<string>("check_upc", { value }),
   nextIsrc: (value: string, by: number) => invoke<string | null>("next_isrc", { value, by }),
   waveform: (source: Source) => invoke<ArrayBuffer>("waveform", { source }),
+  waveDetail: (source: Source, offset: number, length: number, buckets: number) =>
+    invoke<ArrayBuffer>("wave_detail", { source, offset, length, buckets }),
   setProject: (project: Project) => invoke<void>("player_set_project", { project }),
   play: (from: number, stopAt: number | null = null) => invoke<void>("player_play", { from, stopAt }),
   stop: () => invoke<void>("player_stop"),

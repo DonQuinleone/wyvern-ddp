@@ -5,19 +5,14 @@
   import { trackColor } from "../lib/colors";
   import type { ChannelMap, FadeCurve, TextKey } from "../lib/types";
   import { TEXT_KEYS } from "../lib/types";
+  import { PRESETS } from "../lib/fades";
+  import CurveIcon from "./CurveIcon.svelte";
 
   const GENRES = [
     "Not used", "Not defined", "Adult contemporary", "Alternative rock", "Children's music", "Classical",
     "Contemporary Christian", "Country", "Dance", "Easy listening", "Erotic", "Folk", "Gospel", "Hip hop", "Jazz",
     "Latin", "Musical", "New age", "Opera", "Operetta", "Pop", "Rap", "Reggae", "Rock", "Rhythm and blues",
     "Sound effects", "Spoken word", "World music",
-  ];
-  const CURVES: { v: FadeCurve; l: string }[] = [
-    { v: "linear", l: "Linear" },
-    { v: "equal-power", l: "Equal power" },
-    { v: "exponential", l: "Exponential" },
-    { v: "logarithmic", l: "Logarithmic" },
-    { v: "s-curve", l: "S-curve" },
   ];
   const LABELS: Record<TextKey, string> = {
     title: "Title",
@@ -76,12 +71,20 @@
             onchange={(e) => clipEdit(l, (c) => (c[k].length = Math.max(0, Math.min(c.length, Math.round((Number(e.currentTarget.value) / 1000) * RATE)))))} />
         </label>
         <label>Curve
-          <select value={clip[k].curve} onchange={(e) => clipEdit(`${l} curve`, (c) => (c[k].curve = e.currentTarget.value as FadeCurve))}>
-            {#each CURVES as c (c.v)}<option value={c.v}>{c.l}</option>{/each}
-          </select>
+          <span class="curve">
+            <span class="preview" title="Curve shape"><CurveIcon fade={clip[k]} out={k === "fade_out"} /></span>
+            <select value={clip[k].curve} onchange={(e) => clipEdit(`${l} curve`, (c) => (c[k].curve = e.currentTarget.value as FadeCurve))}>
+              {#each PRESETS as c (c.curve)}<option value={c.curve}>{c.label}</option>{/each}
+              {#if clip[k].curve === "custom" || clip[k].points?.length}<option value="custom">Custom</option>{/if}
+            </select>
+          </span>
         </label>
       </div>
     {/each}
+    <div class="grid2">
+      <button onclick={() => app.editFades(clip.id, "in")}>Edit fade in…</button>
+      <button onclick={() => app.editFades(clip.id, "out")}>Edit fade out…</button>
+    </div>
     <dl>
       <dt>Position</dt><dd class="mono">{msf(clip.position / SPF)}</dd>
       <dt>Length</dt><dd class="mono">{msf(clip.length / SPF)}</dd>
@@ -223,6 +226,24 @@
   label select {
     color: var(--text);
     font-size: 13px;
+  }
+  .curve {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .curve select {
+    flex: 1;
+    min-width: 0;
+  }
+  .preview {
+    display: grid;
+    place-items: center;
+    width: 30px;
+    height: 24px;
+    border-radius: var(--radius-s);
+    background: var(--sunken);
+    color: var(--accent);
   }
   .grid2 {
     display: grid;

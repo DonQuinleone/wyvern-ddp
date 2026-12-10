@@ -2,7 +2,14 @@
   import type { Snippet } from "svelte";
   import { onMount } from "svelte";
 
-  let { title, onclose, children, footer, wide = false }: { title: string; onclose: () => void; children: Snippet; footer?: Snippet; wide?: boolean } = $props();
+  let {
+    title,
+    onclose,
+    children,
+    footer,
+    wide = false,
+    width,
+  }: { title: string; onclose: () => void; children: Snippet; footer?: Snippet; wide?: boolean; width?: number } = $props();
   let el: HTMLDivElement;
 
   onMount(() => {
@@ -18,7 +25,7 @@
 </script>
 
 <div class="scrim" role="presentation" onmousedown={(e) => e.target === e.currentTarget && onclose()}>
-  <div class="dialog" class:wide bind:this={el} role="dialog" aria-modal="true" aria-label={title} tabindex="-1" onkeydown={key}>
+  <div class="dialog" class:wide style:width={width ? `min(${width}px, calc(100vw - 40px))` : undefined} bind:this={el} role="dialog" aria-modal="true" aria-label={title} tabindex="-1" onkeydown={key}>
     <h2>{title}</h2>
     <div class="body">{@render children()}</div>
     {#if footer}<footer>{@render footer()}</footer>{/if}

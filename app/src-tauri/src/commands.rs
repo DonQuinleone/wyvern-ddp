@@ -183,6 +183,38 @@ pub async fn waveform(app: AppHandle, source: Source) -> Res<Response> {
     Ok(Response::new(bytes))
 }
 
+/// Waveform of a source region for close-up views: little-endian f32 (min/max left, min/max
+/// right) per bucket, `buckets` evenly spread over `length` samples from `offset`.
+#[tauri::command]
+pub async fn wave_detail(source: Source, offset: u64, length: u64, buckets: u32) -> Res<Response> {
+    let bytes = tauri::async_runtime::spawn_blocking(move || -> Res<Vec<u8>> {
+        let length = length.min(source.length.saturating_sub(offset));
+        let buckets = (buckets as u64).clamp(1, length.max(1));
+        let mut reader = wyvern_core::audio::open(&source).map_err(err)?;
+        let mut buf = Vec::new();
+        let mut out = Vec::with_capacity(buckets as usize * 16);
+        for b in 0..buckets {
+            let (from, to) = (b * length / buckets, (b + 1) * length / buckets);
+            buf.resize((to - from).max(1) as usize * 2, 0.0);
+            reader.read(offset + from, &mut buf).map_err(err)?;
+            let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+            for f in buf.chunks(2) {
+                for ch in 0..2 {
+                    lo[ch] = lo[ch].min(f[ch]);
+                    hi[ch] = hi[ch].max(f[ch]);
+                }
+            }
+            for v in [lo[0], hi[0], lo[1], hi[1]] {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(err)??;
+    Ok(Response::new(bytes))
+}
+
 #[tauri::command]
 pub fn player_set_project(state: State<AppState>, project: Project) -> Res<()> {
     state.player.set_project(&project)
