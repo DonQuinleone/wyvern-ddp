@@ -1,7 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
 <defs>
 <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2a3042"/><stop offset="1" stop-color="#141824"/></linearGradient>
-<linearGradient id="wing" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f3f4f8"/><stop offset="1" stop-color="#c9cee0"/></linearGradient>
 <radialGradient id="sheen" cx="0.38" cy="0.32" r="0.7"><stop offset="0" stop-color="#ffffff" stop-opacity="0.35"/><stop offset="1" stop-color="#ffffff" stop-opacity="0"/></radialGradient>
 </defs>
 <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
@@ -11,5 +10,4 @@
 <circle cx="512" cy="512" r="300" fill="url(#sheen)"/>
 <circle cx="512" cy="512" r="62" fill="#1b1f2c"/>
 <circle cx="512" cy="512" r="26" fill="#141824" stroke="#ffffff" stroke-opacity="0.15" stroke-width="3"/>
-<path d="M300,742 L470,402 L590,212 L612,336 L700,262 L705,392 L800,338 L760,470 C700,470 640,500 610,560 C580,500 520,480 470,520 C430,560 380,640 300,742 Z" fill="url(#wing)" stroke="#141824" stroke-width="14" stroke-linejoin="round"/>
 </svg>
