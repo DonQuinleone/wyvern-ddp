@@ -1,6 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { api, type UpdateCheck } from "./api";
-import { SPF } from "./time";
+import { RATE, SPF } from "./time";
 import type { Album, ImportOptions, Issue, Meters, Project, ProjectSettings, TextKey } from "./types";
 import { emptyProject, defaultProjectSettings } from "./types";
 
@@ -26,6 +26,8 @@ export interface Settings {
   followPlayhead: boolean;
   transitionPre: number;
   transitionPost: number;
+  /** Measure the time before a transition from the pause start rather than from index 01. */
+  transitionCountPause: boolean;
   /** Seconds played either side of a fade when auditioning it in the fade editor. */
   fadePre: number;
   fadePost: number;
@@ -125,6 +127,7 @@ export const defaultSettings = (): Settings => ({
   followPlayhead: true,
   transitionPre: 5,
   transitionPost: 5,
+  transitionCountPause: false,
   fadePre: 2,
   fadePost: 2,
   autoCycle: false,
@@ -655,17 +658,15 @@ class App {
     if (this.playing) api.seek(d.playhead);
   }
 
-  /** Plays the seconds either side of the transition into the given track. */
+  /** Plays the seconds before and after index 01 of the given track. */
   previewTransition(track: number) {
     const d = this.doc;
     if (!d || track <= 0) return;
     const t = d.project.tracks[track];
-    const at = (t.pregap ?? t.start) * SPF;
-    const pre = this.settings.transitionPre * 44100;
-    const post = this.settings.transitionPost * 44100;
-    const from = Math.max(0, at - pre);
+    const before = (this.settings.transitionCountPause ? (t.pregap ?? t.start) : t.start) * SPF;
+    const from = Math.max(0, before - this.settings.transitionPre * RATE);
     d.playhead = from;
-    this.play(from, at + post);
+    this.play(from, t.start * SPF + this.settings.transitionPost * RATE);
   }
 }
 

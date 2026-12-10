@@ -131,10 +131,13 @@
             {#each devices as d (d)}<option value={d}>{d}</option>{/each}
           </select>
         </label>
-        <label class="row">Transition preview <span class="pair">
+        <h4>Transition preview</h4>
+        <label class="row">Play <span class="pair">
           <input type="number" min="1" max="30" bind:value={s.transitionPre} onchange={save} /> s before,
-          <input type="number" min="1" max="30" bind:value={s.transitionPost} onchange={save} /> s after</span>
+          <input type="number" min="1" max="30" bind:value={s.transitionPost} onchange={save} /> s after the track starts</span>
         </label>
+        <label class="check"><input type="checkbox" bind:checked={s.transitionCountPause} onchange={save} /> Count the pause in the times</label>
+        <p class="note">Off: both times are measured from index 01. On: the time before is measured from the start of the pause, so the whole pause plays.</p>
         <label class="check"><input type="checkbox" bind:checked={s.followPlayhead} onchange={save} /> Scroll the timeline to follow playback</label>
       {:else if tab === "ddp"}
         <p class="note">The checksum file name, UPC repetition and PQ notes are project settings (File, Project Settings).</p>
