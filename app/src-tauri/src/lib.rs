@@ -85,6 +85,12 @@ fn build_menu(app: &AppHandle) -> tauri::Result<(Menu<Wry>, Submenu<Wry>)> {
             &item(app, "save", "Save", Some("CmdOrCtrl+S"))?,
             &item(app, "save-as", "Save As…", Some("CmdOrCtrl+Shift+S"))?,
             &item(app, "backup", "Back Up Project with Audio…", None)?,
+            &item(
+                app,
+                "project-settings",
+                "Project Settings…",
+                Some("CmdOrCtrl+Alt+,"),
+            )?,
             &sep()?,
             &item(app, "import-audio", "Add Audio Files…", Some("CmdOrCtrl+I"))?,
             &item(app, "import-ddp", "Open DDP Image…", None)?,

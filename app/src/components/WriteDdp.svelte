@@ -37,8 +37,8 @@
     try {
       const result = await api.writeDdp(doc.snapshot, {
         dir,
-        checksumFile: s.checksumFile,
-        upcOnEveryEntry: s.upcOnEveryEntry,
+        checksumFile: doc.project.settings.checksum_file,
+        upcOnEveryEntry: doc.project.settings.upc_on_every_entry,
         overwrite,
       });
       if (s.pqSheetAfterWrite) {

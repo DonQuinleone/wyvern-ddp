@@ -3,7 +3,7 @@
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
   import { onMount } from "svelte";
   import { exportsApi, defaultAudioExport, type AudioExportOptions } from "../lib/exports";
-  import { app } from "../lib/store.svelte";
+  import { app, importOptions } from "../lib/store.svelte";
   import Dialog from "./Dialog.svelte";
 
   let { mode, onopened }: { mode: string; onopened: () => void } = $props();
@@ -103,10 +103,10 @@
     }
     busy = true;
     try {
-      const p = await exportsApi.importCue(path as string, $state.snapshot(app.settings.import));
+      const p = await exportsApi.importCue(path as string, importOptions(app.settings.projectDefaults));
       app.dialog = null;
       app.newDoc(p);
-      app.doc!.dirty = true;
+      app.doc!.markUnsaved();
       onopened();
       app.notify("ok", "Opened the cue sheet as a new project.");
     } catch (e) {

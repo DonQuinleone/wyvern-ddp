@@ -393,6 +393,13 @@
     doc.view.start = Math.max(0, at - anchorX * spp);
   }
 
+  /** Scrolls so a sample position is on screen, leaving some context before it. */
+  export function reveal(s: number) {
+    if (!doc) return;
+    const x = xOf(s);
+    if (x < width * 0.05 || x > width * 0.9) doc.view.start = Math.max(0, s - width * 0.2 * doc.view.spp);
+  }
+
   export function zoomFit() {
     if (!doc) return;
     const total = Math.max(doc.project.end * SPF, doc.project.clips.reduce((m, c) => Math.max(m, c.position + c.length), 0), RATE * 30);

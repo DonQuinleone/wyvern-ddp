@@ -42,7 +42,7 @@ export const exportsApi = {
       options: {
         logo: s.pqLogo,
         logo_height_mm: s.pqLogoHeight,
-        custom_text: [s.createdBy && `Prepared by: ${s.createdBy}`, s.pqText].filter(Boolean).join("\n"),
+        custom_text: [s.createdBy && `Prepared by: ${s.createdBy}`, project.settings.pq_notes].filter(Boolean).join("\n"),
       },
     }),
   zip: (dir: string, zipPath: string) => invoke<void>("zip_folder", { dir, zipPath }),

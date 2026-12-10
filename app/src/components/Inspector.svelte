@@ -34,6 +34,7 @@
   const source = $derived(clip && doc ? doc.project.sources.find((s) => s.id === clip.source) : undefined);
   const ti = $derived(sel.kind === "track" ? sel.index : -1);
   const track = $derived(doc && ti >= 0 ? doc.project.tracks[ti] : undefined);
+  const pause = $derived(track ? track.start - (track.pregap ?? (ti === 0 ? 0 : track.start)) : 0);
 
   function setText(i: number | null, k: TextKey, v: string) {
     if (!doc) return;
@@ -102,9 +103,42 @@
     {#each TEXT_KEYS as k (k)}
       <label>{LABELS[k]} <input value={track.text[k]} onblur={(e) => setText(ti, k, e.currentTarget.value)} /></label>
     {/each}
+    <h4>Pause before the track</h4>
+    <div class="pause">
+      <input
+        class="mono"
+        value={msf(pause)}
+        onblur={(e) => {
+          const f = parseMsf(e.currentTarget.value);
+          if (f == null) e.currentTarget.value = msf(pause);
+          else if (f !== pause) doc.setPause(ti, f);
+        }}
+        onkeydown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+      />
+      {#if ti > 0}
+        <button onclick={() => doc.setPause(ti, 0)} disabled={pause === 0}>None</button>
+        <button onclick={() => doc.setPause(ti, 150)}>2 s</button>
+      {/if}
+    </div>
+    <p class="hint">
+      {#if ti === 0}
+        The first track must start at least 2 seconds (00:02:00) into the disc. This gap is its pause.
+      {:else}
+        Silence or audio played before the track's index 01, shown as index 00 on players. You can also drag the dashed marker before the track's flag on the timeline.
+      {/if}
+    </p>
+    <h4>Flags</h4>
+    <label class="check">
+      <input type="checkbox" checked={track.copy_permitted} onchange={() => doc.edit("Copy flag", (p) => (p.tracks[ti].copy_permitted = !track.copy_permitted))} />
+      Digital copy permitted
+    </label>
+    <label class="check">
+      <input type="checkbox" checked={track.pre_emphasis} onchange={() => doc.edit("Emphasis flag", (p) => (p.tracks[ti].pre_emphasis = !track.pre_emphasis))} />
+      Pre-emphasis (50/15 µs)
+    </label>
+    <p class="hint">Copy sets the DCP flag that tells players and rippers copying is allowed. Only set pre-emphasis if the audio was mastered with emphasis; players then apply de-emphasis.</p>
     <dl>
       <dt>Index 01</dt><dd class="mono">{msf(track.start)}</dd>
-      <dt>Pause</dt><dd class="mono">{msf(track.start - (track.pregap ?? (ti === 0 ? 0 : track.start)))}</dd>
       <dt>Length</dt><dd class="mono">{msf(doc.trackEnd(ti) - track.start)}</dd>
       <dt>ISRC</dt><dd class="mono">{track.isrc || "none"}</dd>
     </dl>
@@ -141,6 +175,19 @@
 </section>
 
 <style>
+  h4 {
+    margin: 14px 0 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted);
+  }
+  .pause {
+    display: flex;
+    gap: 6px;
+  }
+  .pause input {
+    width: 96px;
+  }
   .inspector {
     display: flex;
     flex-direction: column;

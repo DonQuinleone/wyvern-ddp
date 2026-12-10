@@ -75,7 +75,7 @@
 
   function markPauses() {
     if (!pauses) return;
-    const before = app.settings.import.before_track;
+    const before = app.doc!.project.settings.before_track;
     for (const p of pauses) {
       if (p.start === 0) continue;
       onaddtrack(Math.max(0, Math.floor(p.end / SPF) - before));
@@ -102,7 +102,7 @@
       <p class="sum">Sample peak <b class="mono">{fmtDb(peaks.sample_peak_db, 2)} dBFS</b>, true peak <b class="mono" class:hot={peaks.true_peak_db > -1}>{fmtDb(peaks.true_peak_db, 2)} dBTP</b></p>
       <ol>
         {#each peaks.hits as h, i (i)}
-          <li><button class="ghost" onclick={() => app.seek(h.position)}><span class="mono">{msf(Math.floor(h.position / SPF))}</span><span class="mono">{fmtDb(h.sample_db, 2)} dBFS</span><span class="mono" class:hot={h.true_db > -1}>{fmtDb(h.true_db, 2)} dBTP</span></button></li>
+          <li><button class="ghost" onclick={() => app.seek(h.position)}><span class="mono">{msf(Math.floor(h.position / SPF))}{#if h.to - h.from > RATE * 1.5}<small> for {Math.round((h.to - h.from) / RATE)} s</small>{/if}</span><span class="mono">{fmtDb(h.sample_db, 2)} dBFS</span><span class="mono" class:hot={h.true_db > -1}>{fmtDb(h.true_db, 2)} dBTP</span></button></li>
         {/each}
       </ol>
     {/if}

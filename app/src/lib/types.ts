@@ -81,6 +81,36 @@ export interface Track {
   pre_emphasis: boolean;
 }
 
+export interface ProjectSettings {
+  max_minutes: number;
+  max_seconds: number;
+  pause_frames: number;
+  before_first_track: number;
+  before_track: number;
+  after_track: number;
+  after_last_track: number;
+  new_lane_per_file: boolean;
+  checksum_file: string;
+  upc_on_every_entry: boolean;
+  pq_notes: string;
+  columns: Record<string, boolean>;
+}
+
+export const defaultProjectSettings = (): ProjectSettings => ({
+  max_minutes: 79,
+  max_seconds: 48,
+  pause_frames: 150,
+  before_first_track: 32,
+  before_track: 15,
+  after_track: 3,
+  after_last_track: 60,
+  new_lane_per_file: false,
+  checksum_file: "CHECKSUM.MD5",
+  upc_on_every_entry: true,
+  pq_notes: "",
+  columns: {},
+});
+
 export interface Project {
   format: number;
   album: Album;
@@ -90,6 +120,7 @@ export interface Project {
   tracks: Track[];
   end: number;
   next_id: number;
+  settings: ProjectSettings;
 }
 
 export interface Issue {
@@ -140,6 +171,8 @@ export interface Meters {
 
 export interface PeakHit {
   position: number;
+  from: number;
+  to: number;
   sample_db: number;
   true_db: number;
 }
@@ -171,4 +204,5 @@ export const emptyProject = (): Project => ({
   tracks: [],
   end: 150,
   next_id: 2,
+  settings: defaultProjectSettings(),
 });

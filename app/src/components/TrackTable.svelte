@@ -9,9 +9,25 @@
   let { onaddindex }: { onaddindex: (frame: number) => void } = $props();
 
   const doc = $derived(app.doc);
-  const cols = $derived(COLUMNS.filter((c) => app.settings.columns[c.key]));
+  const cols = $derived(doc ? COLUMNS.filter((c) => doc.columns[c.key]) : []);
   let menu = $state<{ x: number; y: number; items: MenuItem[] } | null>(null);
   const TEXT: TextKey[] = ["title", "performer", "songwriter", "composer", "arranger", "message"];
+  let wrap = $state<HTMLDivElement>();
+  const HELP: Record<string, string> = {
+    start: "Where the track begins (index 01), in minutes:seconds:frames. 75 frames make a second.",
+    pregap:
+      "The pause (pregap, index 00) played before the track starts. Type a time here, drag the dashed marker before the track's flag on the timeline, or use the track's right-click menu.",
+    isrc: "International Standard Recording Code for the track, from your label or national ISRC agency.",
+    flags:
+      "Copy: the disc tells players digital copying is permitted (the DCP flag). Emph: the audio was mastered with 50/15 µs pre-emphasis; leave off unless you know it was.",
+  };
+
+  // Keep the selected track's row in view when the selection comes from the timeline or transport.
+  $effect(() => {
+    const sel = doc?.selection;
+    if (sel?.kind !== "track") return;
+    wrap?.querySelector(`[data-row="${sel.index}"]`)?.scrollIntoView({ block: "nearest" });
+  });
 
   /** Track 1 always starts its pause at 00:00:00, marked or not. */
   function pauseOf(i: number) {
@@ -105,19 +121,7 @@
       input.value = msf(cur);
       return;
     }
-    if (f === cur) return;
-    doc.edit("Edit pause", (p) => {
-      const tr = p.tracks[i];
-      if (i === 0) {
-        tr.pregap = 0;
-        tr.start = Math.max(1, f);
-      } else if (f === 0) {
-        tr.pregap = null;
-      } else {
-        const prevEnd = Math.max(p.tracks[i - 1].start, ...p.tracks[i - 1].indexes) + 1;
-        tr.pregap = Math.max(prevEnd, tr.start - f);
-      }
-    });
+    if (f !== cur) doc.setPause(i, f);
   }
 
   function commitIndex(i: number, k: number, text: string, input: HTMLInputElement) {
@@ -247,11 +251,11 @@
       x: e.clientX,
       y: e.clientY,
       items: COLUMNS.map((c) => ({
-        label: `${app.settings.columns[c.key] ? "✓ " : "   "}${c.label}`,
+        label: `${doc!.columns[c.key] ? "✓ " : "   "}${c.label}`,
         disabled: c.key === "title",
         action: () => {
-          app.settings.columns[c.key] = !app.settings.columns[c.key];
-          app.saveSettings();
+          const on = !doc!.columns[c.key];
+          doc!.edit(on ? "Show column" : "Hide column", (p) => (p.settings.columns[c.key] = on));
         },
       })),
     };
@@ -259,13 +263,13 @@
 </script>
 
 {#if doc}
-  <div class="wrap">
+  <div class="wrap" bind:this={wrap}>
     <table>
       <thead>
         <tr oncontextmenu={headerMenu}>
           <th class="num">#</th>
           {#each cols as c (c.key)}
-            <th class={c.key}>{c.label}</th>
+            <th class={c.key} title={HELP[c.key] ?? ""}>{c.label}</th>
           {/each}
         </tr>
       </thead>
@@ -303,6 +307,7 @@
           <tr
             class="track"
             class:sel={doc.rows.includes(i)}
+            data-row={i}
             class:playing={app.playing && doc.trackAt(Math.floor(doc.playhead / SPF)) === i}
             oncontextmenu={(e) => rowMenu(e, i, (e.target as HTMLElement).closest("td")?.className.split(" ")[0])}
           >
@@ -362,14 +367,14 @@
                     <button
                       class="flag"
                       class:on={t.copy_permitted}
-                      title="Copy permitted"
-                      onclick={() => doc.edit("Copy flag", (p) => (p.tracks[i].copy_permitted = !t.copy_permitted))}>C</button
+                      title="Digital copy permitted (DCP flag)"
+                      onclick={() => doc.edit("Copy flag", (p) => (p.tracks[i].copy_permitted = !t.copy_permitted))}>Copy</button
                     >
                     <button
                       class="flag"
                       class:on={t.pre_emphasis}
-                      title="Pre-emphasis"
-                      onclick={() => doc.edit("Emphasis flag", (p) => (p.tracks[i].pre_emphasis = !t.pre_emphasis))}>P</button
+                      title="Pre-emphasis (50/15 µs). Leave off unless the audio was mastered with emphasis."
+                      onclick={() => doc.edit("Emphasis flag", (p) => (p.tracks[i].pre_emphasis = !t.pre_emphasis))}>Emph</button
                     >
                   </span>
                 {/if}
@@ -485,7 +490,7 @@
     width: 150px;
   }
   .flags {
-    width: 64px;
+    width: 104px;
   }
   .ro {
     display: block;
@@ -559,10 +564,9 @@
     padding-left: 6px;
   }
   .flag {
-    width: 22px;
     min-height: 20px;
     height: 20px;
-    padding: 0;
+    padding: 0 6px;
     font-size: 11px;
     color: var(--faint);
   }

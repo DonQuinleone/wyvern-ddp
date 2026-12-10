@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { app } from "../lib/store.svelte";
+  import { app, keyName } from "../lib/store.svelte";
   import { msf, clock, SPF } from "../lib/time";
   import { api } from "../lib/api";
   import Icon from "./Icon.svelte";
@@ -19,6 +19,8 @@
     });
     return k;
   });
+
+  const key = (id: string) => (app.settings.keys[id] ? ` (${keyName(app.settings.keys[id])})` : "");
 
   function setVolume(e: Event) {
     app.settings.volumeDb = Number((e.currentTarget as HTMLInputElement).value);
@@ -41,21 +43,21 @@
     <button class="ghost icon" title="New project" onclick={() => app.newDoc()}><Icon name="plus" size={13} /></button>
   </nav>
 
-  <div class="transport">
-    <button class="ghost icon" title="Previous marker (Left arrow)" onclick={onprev}><Icon name="prev" /></button>
-    <button class="play" class:on={app.playing} title="Play or stop (Space)" onclick={() => app.toggle()}>
+  <div class="transport" data-tauri-drag-region>
+    <button class="ghost icon" title="Previous marker{key('prev-marker')}" onclick={onprev}><Icon name="prev" /></button>
+    <button class="play" class:on={app.playing} title="Play or stop{key('play')}" onclick={() => app.toggle()}>
       <Icon name={app.playing ? "stop" : "play"} />
     </button>
-    <button class="ghost icon" title="Next marker (Right arrow)" onclick={onnext}><Icon name="next" /></button>
+    <button class="ghost icon" title="Next marker{key('next-marker')}" onclick={onnext}><Icon name="next" /></button>
     <button
       class="ghost icon"
       class:on={doc?.cycle}
-      title="Cycle the selected range (C). Drag on the ruler to set it."
+      title="Cycle the selected range{key('cycle')}. Drag on the ruler to set it."
       onclick={() => doc && (doc.cycle = !doc.cycle)}><Icon name="cycle" /></button
     >
     <button
       class="ghost icon"
-      title="Preview the transition into the selected track (T)"
+      title="Preview the transition into the selected track{key('transition')}"
       disabled={!doc || doc.selection.kind !== "track" || doc.selection.index === 0}
       onclick={() => doc && doc.selection.kind === "track" && app.previewTransition(doc.selection.index)}><Icon name="transition" /></button
     >
@@ -73,7 +75,7 @@
     </span>
   </button>
 
-  <div class="right">
+  <div class="right" data-tauri-drag-region>
     <label class="vol" title="Monitor volume {app.settings.volumeDb.toFixed(0)} dB">
       <Icon name="volume" />
       <input type="range" min="-60" max="0" step="1" value={app.settings.volumeDb} oninput={setVolume} onchange={() => app.saveSettings()} />

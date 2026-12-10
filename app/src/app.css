@@ -182,3 +182,66 @@ label {
     animation: none !important;
   }
 }
+
+/* Shared by Settings and Project settings, so both dialogs keep one height across tabs. */
+.settings-layout {
+  display: grid;
+  grid-template-columns: 170px 1fr;
+  gap: 20px;
+  height: 440px;
+}
+.settings-layout nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border-right: 1px solid var(--line);
+  padding-right: 12px;
+}
+.settings-layout nav button {
+  text-align: left;
+  color: var(--muted);
+}
+.settings-layout nav button.on {
+  background: var(--accent-soft);
+  color: var(--text);
+  border-color: transparent;
+}
+.settings-layout .pane {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+  min-height: 0;
+  padding-right: 4px;
+}
+.settings-layout .row {
+  display: grid;
+  grid-template-columns: 220px 1fr;
+  align-items: center;
+  gap: 12px;
+}
+.settings-layout .pair {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+}
+.settings-layout .pair input {
+  width: 70px;
+}
+.settings-layout .check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+}
+.settings-layout h4 {
+  margin: 8px 0 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.settings-layout .note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}

@@ -181,6 +181,47 @@ pub struct Project {
     /// Lead-out frame (CD end).
     pub end: u32,
     pub next_id: u64,
+    #[serde(default)]
+    pub settings: ProjectSettings,
+}
+
+/// Choices that belong to one disc rather than to the app: they travel with the project file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProjectSettings {
+    pub max_minutes: u32,
+    pub max_seconds: u32,
+    /// Spacing used when audio is added, in CD frames.
+    pub pause_frames: u32,
+    pub before_first_track: u32,
+    pub before_track: u32,
+    pub after_track: u32,
+    pub after_last_track: u32,
+    pub new_lane_per_file: bool,
+    pub checksum_file: String,
+    pub upc_on_every_entry: bool,
+    pub pq_notes: String,
+    /// Track table columns shown; missing keys fall back to the app's defaults.
+    pub columns: std::collections::BTreeMap<String, bool>,
+}
+
+impl Default for ProjectSettings {
+    fn default() -> Self {
+        Self {
+            max_minutes: 79,
+            max_seconds: 48,
+            pause_frames: 150,
+            before_first_track: 32,
+            before_track: 15,
+            after_track: 3,
+            after_last_track: 60,
+            new_lane_per_file: false,
+            checksum_file: "CHECKSUM.MD5".into(),
+            upc_on_every_entry: true,
+            pq_notes: String::new(),
+            columns: Default::default(),
+        }
+    }
 }
 
 impl Default for Project {
@@ -198,6 +239,7 @@ impl Default for Project {
             tracks: Vec::new(),
             end: FIRST_PREGAP,
             next_id: 2,
+            settings: ProjectSettings::default(),
         }
     }
 }

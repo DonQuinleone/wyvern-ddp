@@ -14,6 +14,7 @@
   import Meters from "./components/Meters.svelte";
   import Inspector from "./components/Inspector.svelte";
   import StatusBar from "./components/StatusBar.svelte";
+  import ProjectSettings from "./components/ProjectSettings.svelte";
   import Settings from "./components/Settings.svelte";
   import Shortcuts from "./components/Shortcuts.svelte";
   import WriteDdp from "./components/WriteDdp.svelte";
@@ -51,7 +52,7 @@
     paths = paths.filter((p) => AUDIO.includes(p.split(".").pop()!.toLowerCase()));
     if (!paths.length) return;
     try {
-      const p = await api.importAudio(d.snapshot, paths, $state.snapshot(app.settings.import));
+      const p = await api.importAudio(d.snapshot, paths, d.importOptions);
       d.replace("Add audio", p);
       timeline?.zoomFit();
       app.notify("ok", `Added ${paths.length} ${paths.length === 1 ? "file" : "files"}.`);
@@ -118,7 +119,7 @@
     try {
       await api.saveProject(path, d.snapshot);
       d.path = path;
-      d.dirty = false;
+      d.markSaved();
       remember(path);
       app.notify("ok", `Saved ${d.name}.`);
       return true;
@@ -147,7 +148,7 @@
     try {
       const p = await api.importDdp(dir as string);
       app.newDoc(p);
-      app.doc!.dirty = true;
+      app.doc!.markUnsaved();
       setTimeout(() => timeline?.zoomFit());
       app.notify("ok", "Opened the DDP image as a new project.");
     } catch (e) {
@@ -170,16 +171,28 @@
     return doc ? doc.markers().map((f) => f * SPF) : [];
   }
 
+  // Marker jumps scroll the timeline and select the track they land in, like clicking its row.
+  function goTo(s: number) {
+    if (!doc) return;
+    app.seek(s);
+    timeline?.reveal(s);
+    const i = doc.trackAt(Math.round(s / SPF));
+    if (i >= 0) {
+      doc.selection = { kind: "track", index: i };
+      doc.rows = [i];
+    }
+  }
+
   function prevMarker() {
     if (!doc) return;
     const m = markers().filter((s) => s < doc.playhead - SPF * 4);
-    app.seek(m.at(-1) ?? 0);
+    goTo(m.at(-1) ?? 0);
   }
 
   function nextMarker() {
     if (!doc) return;
     const m = markers().find((s) => s > doc.playhead);
-    if (m != null) app.seek(m);
+    if (m != null) goTo(m);
   }
 
   function selectAll() {
@@ -195,6 +208,7 @@
 
   const commands: Record<string, () => void> = {
     settings: () => (app.dialog = "settings"),
+    "project-settings": () => (app.dialog = "project-settings"),
     new: () => app.newDoc(),
     open: () => openProject(),
     close: () => closeDoc(app.active),
@@ -259,8 +273,8 @@
       "play-track": () => app.play(doc.selection.kind === "track" ? doc.project.tracks[doc.selection.index].start * SPF : 0),
       "prev-marker": prevMarker,
       "next-marker": nextMarker,
-      "go-start": () => app.seek(0),
-      "go-end": () => app.seek(doc.project.end * SPF),
+      "go-start": () => goTo(0),
+      "go-end": () => goTo(doc.project.end * SPF),
       cycle: commands.cycle,
       transition: commands.transition,
       "add-track": () => timeline.addTrackAt(Math.round(doc.playhead / SPF)),
@@ -356,7 +370,7 @@
   });
 </script>
 
-<svelte:window onkeydown={onKey} oncopy={onCopy} onpaste={onPaste} />
+<svelte:window onkeydown={onKey} oncopy={onCopy} onpaste={onPaste} oncontextmenu={(e) => typing(e) || e.preventDefault()} />
 
 <div class="shell">
   <TopBar onprev={prevMarker} onnext={nextMarker} />
@@ -413,6 +427,8 @@
 
 {#if app.dialog === "settings"}
   <Settings />
+{:else if app.dialog === "project-settings"}
+  <ProjectSettings />
 {:else if app.dialog === "shortcuts"}
   <Shortcuts />
 {:else if app.dialog === "ddp"}

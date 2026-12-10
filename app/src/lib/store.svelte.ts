@@ -1,19 +1,21 @@
 import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
 import { SPF } from "./time";
-import type { ImportOptions, Issue, Meters, Project, TextKey } from "./types";
-import { emptyProject } from "./types";
+import type { ImportOptions, Issue, Meters, Project, ProjectSettings, TextKey } from "./types";
+import { emptyProject, defaultProjectSettings } from "./types";
 
 export type Theme = "dark" | "light" | "system";
 
+/** Title clean-up and mono handling; the spacing half of ImportOptions lives in ProjectSettings. */
+export type TitleOptions = Pick<ImportOptions, "titles_from_filenames" | "remove_leading_numbers" | "underscores_to_spaces" | "title_case" | "mono">;
+
 export interface Settings {
   theme: Theme;
-  import: ImportOptions;
-  maxMinutes: number;
-  maxSeconds: number;
+  import: TitleOptions;
+  /** Copied into each new project. */
+  projectDefaults: ProjectSettings;
   volumeDb: number;
   device: string | null;
-  columns: Record<string, boolean>;
   snapToFrames: boolean;
   snapToEdges: boolean;
   ripple: boolean;
@@ -25,11 +27,8 @@ export interface Settings {
   verifyAfterWrite: boolean;
   zipAfterWrite: boolean;
   pqSheetAfterWrite: boolean;
-  upcOnEveryEntry: boolean;
-  checksumFile: string;
   pqLogo: string | null;
   pqLogoHeight: number;
-  pqText: string;
   createdBy: string;
   timeDisplay: "msf" | "clock";
   recent: string[];
@@ -64,19 +63,16 @@ export const keyName = (k: string) =>
   ({ " ": "Space", ArrowLeft: "Left", ArrowRight: "Right", ArrowUp: "Up", ArrowDown: "Down", Escape: "Esc", Enter: "Return" })[k] ??
   (k.length === 1 ? k.toUpperCase() : k);
 
-export const defaultImport = (): ImportOptions => ({
-  pause_frames: 150,
-  before_first_track: 32,
-  before_track: 15,
-  after_track: 3,
-  after_last_track: 60,
+export const defaultImport = (): TitleOptions => ({
   titles_from_filenames: true,
   remove_leading_numbers: true,
   underscores_to_spaces: true,
   title_case: false,
   mono: "both",
-  new_lane_per_file: false,
 });
+
+export const defaultColumns = (): Record<string, boolean> =>
+  Object.fromEntries(COLUMNS.map((c) => [c.key, !["songwriter", "composer", "arranger", "message"].includes(c.key)]));
 
 export const COLUMNS: { key: string; label: string }[] = [
   { key: "title", label: "Title" },
@@ -95,13 +91,9 @@ export const COLUMNS: { key: string; label: string }[] = [
 export const defaultSettings = (): Settings => ({
   theme: "dark",
   import: defaultImport(),
-  maxMinutes: 79,
-  maxSeconds: 48,
+  projectDefaults: { ...defaultProjectSettings(), columns: defaultColumns() },
   volumeDb: 0,
   device: null,
-  columns: Object.fromEntries(
-    COLUMNS.map((c) => [c.key, !["songwriter", "composer", "arranger", "message"].includes(c.key)]),
-  ),
   snapToFrames: true,
   snapToEdges: true,
   ripple: false,
@@ -113,11 +105,8 @@ export const defaultSettings = (): Settings => ({
   verifyAfterWrite: true,
   zipAfterWrite: false,
   pqSheetAfterWrite: true,
-  upcOnEveryEntry: true,
-  checksumFile: "CHECKSUM.MD5",
   pqLogo: null,
   pqLogoHeight: 14,
-  pqText: "",
   createdBy: "",
   timeDisplay: "msf",
   recent: [],
@@ -127,6 +116,34 @@ export const defaultSettings = (): Settings => ({
 });
 
 const HISTORY = 200;
+
+/** Settings files from before project settings existed kept these app-wide. */
+function legacyDefaults(saved: Record<string, any>): Partial<ProjectSettings> {
+  const out: Partial<ProjectSettings> = {};
+  const imp = saved.import ?? {};
+  for (const k of ["pause_frames", "before_first_track", "before_track", "after_track", "after_last_track", "new_lane_per_file"] as const)
+    if (imp[k] != null) (out as any)[k] = imp[k];
+  if (saved.maxMinutes != null) out.max_minutes = saved.maxMinutes;
+  if (saved.maxSeconds != null) out.max_seconds = saved.maxSeconds;
+  if (saved.checksumFile) out.checksum_file = saved.checksumFile;
+  if (saved.upcOnEveryEntry != null) out.upc_on_every_entry = saved.upcOnEveryEntry;
+  if (saved.pqText) out.pq_notes = saved.pqText;
+  if (saved.columns) out.columns = saved.columns;
+  return out;
+}
+
+/** Options for laying out added audio: spacing from the project, title clean-up from the app. */
+export function importOptions(s: ProjectSettings): ImportOptions {
+  return {
+    ...$state.snapshot(app.settings.import),
+    pause_frames: s.pause_frames,
+    before_first_track: s.before_first_track,
+    before_track: s.before_track,
+    after_track: s.after_track,
+    after_last_track: s.after_last_track,
+    new_lane_per_file: s.new_lane_per_file,
+  };
+}
 
 export type Selection =
   | { kind: "none" }
@@ -151,10 +168,24 @@ export class Doc {
   canUndo = $state(false);
   canRedo = $state(false);
   uid = Math.random().toString(36).slice(2);
+  /** The project as last saved or opened; the document is edited only while it differs. */
+  private saved: string;
 
   constructor(project?: Project, path: string | null = null) {
     if (project) this.project = project;
     this.path = path;
+    this.saved = JSON.stringify(this.snapshot);
+  }
+
+  markSaved() {
+    this.saved = JSON.stringify(this.snapshot);
+    this.dirty = false;
+  }
+
+  /** For projects that came from somewhere other than a saved file, such as a DDP image. */
+  markUnsaved() {
+    this.saved = "";
+    this.dirty = true;
   }
 
   get name(): string {
@@ -203,7 +234,7 @@ export class Doc {
   }
 
   changed() {
-    this.dirty = true;
+    this.dirty = JSON.stringify(this.snapshot) !== this.saved;
     this.canUndo = this.undoStack.length > 0;
     this.canRedo = this.redoStack.length > 0;
     app.projectChanged(this);
@@ -235,7 +266,33 @@ export class Doc {
   }
 
   get maxFrames() {
-    return (app.settings.maxMinutes * 60 + app.settings.maxSeconds) * 75;
+    const s = this.project.settings;
+    return (s.max_minutes * 60 + s.max_seconds) * 75;
+  }
+
+  /** Track table columns: the project's choice, falling back to the app's defaults for new columns. */
+  get columns(): Record<string, boolean> {
+    return { ...defaultColumns(), ...app.settings.projectDefaults.columns, ...this.project.settings.columns };
+  }
+
+  get importOptions(): ImportOptions {
+    return importOptions(this.project.settings);
+  }
+
+  /** Sets the pause (pregap) before track i in frames; 0 removes it. Track 1's pause is the gap before its start. */
+  setPause(i: number, f: number) {
+    this.edit("Edit pause", (p) => {
+      const tr = p.tracks[i];
+      if (i === 0) {
+        tr.pregap = 0;
+        tr.start = Math.max(1, f);
+      } else if (f === 0) {
+        tr.pregap = null;
+      } else {
+        const prevEnd = Math.max(p.tracks[i - 1].start, ...p.tracks[i - 1].indexes) + 1;
+        tr.pregap = Math.max(prevEnd, tr.start - f);
+      }
+    });
   }
 
   /** Moves CD-Text fields of the selected rows by one track. */
@@ -300,7 +357,7 @@ class App {
         ...d,
         ...saved,
         import: { ...d.import, ...(saved.import ?? {}) },
-        columns: { ...d.columns, ...(saved.columns ?? {}) },
+        projectDefaults: { ...d.projectDefaults, ...legacyDefaults(saved), ...(saved.projectDefaults ?? {}) },
         keys: { ...d.keys, ...(saved.keys ?? {}) },
       };
     }
@@ -339,9 +396,10 @@ class App {
 
   newDoc(project?: Project, path: string | null = null) {
     const d = new Doc(project, path);
+    if (!path) d.project.settings = structuredClone($state.snapshot(this.settings.projectDefaults));
     this.docs.push(d);
     this.active = this.docs.length - 1;
-    d.dirty = false;
+    d.markSaved();
     this.projectChanged(d, true);
     return d;
   }

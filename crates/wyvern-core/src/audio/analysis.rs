@@ -71,8 +71,11 @@ impl TruePeak {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PeakHit {
-    /// Timeline sample.
+    /// Timeline sample of the loudest moment.
     pub position: u64,
+    /// Start and end of the run of seconds at this level.
+    pub from: u64,
+    pub to: u64,
     pub sample_db: f64,
     pub true_db: f64,
 }
@@ -81,7 +84,7 @@ pub struct PeakHit {
 pub struct PeakReport {
     pub sample_peak_db: f64,
     pub true_peak_db: f64,
-    /// Loudest moments, at most one per second, loudest first.
+    /// Loudest moments, loudest first; consecutive seconds at the same level are one hit.
     pub hits: Vec<PeakHit>,
 }
 
@@ -111,11 +114,25 @@ pub fn find_peaks(project: &Project, start: u64, end: u64, max_hits: usize) -> R
             tpk = tpk.max(tp.push(l, r));
         }
         if sp > 0.0 {
-            report.hits.push(PeakHit {
+            let hit = PeakHit {
                 position: at,
+                from: pos,
+                to: pos + n as u64,
                 sample_db: gain_to_db(sp as f64),
                 true_db: gain_to_db(tpk as f64),
-            });
+            };
+            // A limited passage sits at its ceiling for many seconds; report it once.
+            match report.hits.last_mut() {
+                Some(last) if last.to == hit.from && (last.true_db - hit.true_db).abs() < 0.1 => {
+                    last.to = hit.to;
+                    if hit.true_db > last.true_db {
+                        last.true_db = hit.true_db;
+                        last.position = hit.position;
+                    }
+                    last.sample_db = last.sample_db.max(hit.sample_db);
+                }
+                _ => report.hits.push(hit),
+            }
         }
         pos += n as u64;
     }
