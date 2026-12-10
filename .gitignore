@@ -1,0 +1,12 @@
+/target
+node_modules/
+/app/dist
+/app/src-tauri/gen/schemas
+.DS_Store
+/research/screenshots/
+/research/hofa-exports/
+/research/hofa-exports.*
+/research/hofa-projects/
+/research/test-audio/
+/research/tools/
+/research/wyvern-output/

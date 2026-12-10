@@ -1,0 +1,225 @@
+//! Level analysis: sample and true peaks, waveform overviews and pause detection.
+
+use serde::Serialize;
+
+use super::mix::Mixer;
+use crate::Result;
+use crate::project::Project;
+
+pub fn gain_to_db(g: f64) -> f64 {
+    if g <= 0.0 {
+        f64::NEG_INFINITY
+    } else {
+        20.0 * g.log10()
+    }
+}
+
+/// 4x oversampling interpolator for true-peak estimation (ITU-R BS.1770 style, 48 taps).
+pub struct TruePeak {
+    phases: [[f32; 12]; 4],
+    history: [[f32; 12]; 2],
+    pos: usize,
+}
+
+impl Default for TruePeak {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TruePeak {
+    pub fn new() -> Self {
+        let mut phases = [[0f32; 12]; 4];
+        for (p, phase) in phases.iter_mut().enumerate() {
+            for (k, tap) in phase.iter_mut().enumerate() {
+                // Windowed sinc centred between taps 5 and 6, offset by p/4.
+                let x = (k as f64 - 5.5) - (p as f64 / 4.0 - 0.5);
+                let sinc = if x.abs() < 1e-9 {
+                    1.0
+                } else {
+                    (std::f64::consts::PI * x).sin() / (std::f64::consts::PI * x)
+                };
+                let w = 0.5 + 0.5 * (std::f64::consts::PI * x / 6.5).cos();
+                *tap = (sinc * w.max(0.0)) as f32;
+            }
+        }
+        Self {
+            phases,
+            history: [[0.0; 12]; 2],
+            pos: 0,
+        }
+    }
+
+    /// Feeds one stereo frame; returns the largest absolute interpolated value.
+    pub fn push(&mut self, l: f32, r: f32) -> f32 {
+        self.history[0][self.pos] = l;
+        self.history[1][self.pos] = r;
+        self.pos = (self.pos + 1) % 12;
+        let mut peak = 0f32;
+        for ch in &self.history {
+            for phase in &self.phases {
+                let mut acc = 0f32;
+                for (k, tap) in phase.iter().enumerate() {
+                    acc += tap * ch[(self.pos + k) % 12];
+                }
+                peak = peak.max(acc.abs());
+            }
+        }
+        peak.max(l.abs()).max(r.abs())
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PeakHit {
+    /// Timeline sample.
+    pub position: u64,
+    pub sample_db: f64,
+    pub true_db: f64,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct PeakReport {
+    pub sample_peak_db: f64,
+    pub true_peak_db: f64,
+    /// Loudest moments, at most one per second, loudest first.
+    pub hits: Vec<PeakHit>,
+}
+
+/// Scans the mix between two timeline samples.
+pub fn find_peaks(project: &Project, start: u64, end: u64, max_hits: usize) -> Result<PeakReport> {
+    let mut mixer = Mixer::new(project)?;
+    let mut tp = TruePeak::new();
+    let block = 44_100u64;
+    let mut buf = vec![0f32; block as usize * 2];
+    let mut report = PeakReport {
+        sample_peak_db: f64::NEG_INFINITY,
+        true_peak_db: f64::NEG_INFINITY,
+        hits: Vec::new(),
+    };
+    let mut pos = start;
+    while pos < end {
+        let n = (end - pos).min(block) as usize;
+        mixer.render(pos, &mut buf[..2 * n])?;
+        let (mut sp, mut tpk, mut at) = (0f32, 0f32, pos);
+        for i in 0..n {
+            let (l, r) = (buf[2 * i], buf[2 * i + 1]);
+            let s = l.abs().max(r.abs());
+            if s > sp {
+                sp = s;
+                at = pos + i as u64;
+            }
+            tpk = tpk.max(tp.push(l, r));
+        }
+        if sp > 0.0 {
+            report.hits.push(PeakHit {
+                position: at,
+                sample_db: gain_to_db(sp as f64),
+                true_db: gain_to_db(tpk as f64),
+            });
+        }
+        pos += n as u64;
+    }
+    report.sample_peak_db = report
+        .hits
+        .iter()
+        .map(|h| h.sample_db)
+        .fold(f64::NEG_INFINITY, f64::max);
+    report.true_peak_db = report
+        .hits
+        .iter()
+        .map(|h| h.true_db)
+        .fold(f64::NEG_INFINITY, f64::max);
+    report.hits.sort_by(|a, b| b.true_db.total_cmp(&a.true_db));
+    report.hits.truncate(max_hits);
+    Ok(report)
+}
+
+/// Sample and true peak of one source region, before clip gain.
+pub fn region_peak(project: &Project, source: u64, offset: u64, length: u64) -> Result<(f64, f64)> {
+    let Some(s) = project.source(source) else {
+        return Ok((f64::NEG_INFINITY, f64::NEG_INFINITY));
+    };
+    let mut reader = super::open(s)?;
+    let mut tp = TruePeak::new();
+    let mut buf = vec![0f32; 2 * 65_536];
+    let (mut sp, mut tpk) = (0f32, 0f32);
+    let mut pos = 0;
+    while pos < length {
+        let n = (length - pos).min(65_536) as usize;
+        reader.read(offset + pos, &mut buf[..2 * n])?;
+        for f in buf[..2 * n].chunks(2) {
+            sp = sp.max(f[0].abs()).max(f[1].abs());
+            tpk = tpk.max(tp.push(f[0], f[1]));
+        }
+        pos += n as u64;
+    }
+    Ok((gain_to_db(sp as f64), gain_to_db(tpk as f64)))
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Pause {
+    pub start: u64,
+    pub end: u64,
+}
+
+/// Finds stretches of the mix below `threshold_db` lasting at least `min_len` samples.
+pub fn detect_pauses(project: &Project, threshold_db: f64, min_len: u64) -> Result<Vec<Pause>> {
+    let end = project.audio_end();
+    let mut mixer = Mixer::new(project)?;
+    let threshold = 10f64.powf(threshold_db / 20.0) as f32;
+    let block = 44_100u64;
+    let mut buf = vec![0f32; block as usize * 2];
+    let mut pauses = Vec::new();
+    let mut quiet_since: Option<u64> = None;
+    let mut pos = 0;
+    while pos < end {
+        let n = (end - pos).min(block) as usize;
+        mixer.render(pos, &mut buf[..2 * n])?;
+        for i in 0..n {
+            let loud = buf[2 * i].abs() > threshold || buf[2 * i + 1].abs() > threshold;
+            let at = pos + i as u64;
+            match (loud, quiet_since) {
+                (false, None) => quiet_since = Some(at),
+                (true, Some(s)) => {
+                    if at - s >= min_len {
+                        pauses.push(Pause { start: s, end: at });
+                    }
+                    quiet_since = None;
+                }
+                _ => {}
+            }
+        }
+        pos += n as u64;
+    }
+    Ok(pauses)
+}
+
+/// Waveform overview of a source: per block of `block` samples, (min, max) per channel
+/// scaled to i8.
+pub fn overview(project: &Project, source: u64, block: u64) -> Result<Vec<[i8; 4]>> {
+    let Some(s) = project.source(source) else {
+        return Ok(Vec::new());
+    };
+    let mut reader = super::open(s)?;
+    let mut out = Vec::with_capacity((s.length / block + 1) as usize);
+    let chunk = block * 256;
+    let mut buf = vec![0f32; (chunk * 2) as usize];
+    let mut pos = 0;
+    let q = |v: f32| (v.clamp(-1.0, 1.0) * 127.0).round() as i8;
+    while pos < s.length {
+        let n = (s.length - pos).min(chunk) as usize;
+        reader.read(pos, &mut buf[..2 * n])?;
+        for b in buf[..2 * n].chunks(2 * block as usize) {
+            let (mut a, mut c) = ([1f32, 1f32], [-1f32, -1f32]);
+            for f in b.chunks(2) {
+                for ch in 0..2 {
+                    a[ch] = a[ch].min(f[ch]);
+                    c[ch] = c[ch].max(f[ch]);
+                }
+            }
+            out.push([q(a[0]), q(c[0]), q(a[1]), q(c[1])]);
+        }
+        pos += n as u64;
+    }
+    Ok(out)
+}

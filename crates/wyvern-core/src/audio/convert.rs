@@ -1,0 +1,380 @@
+//! Decoding of compressed or non-44.1 kHz audio into a 44.1 kHz float WAV cache file.
+
+use std::fs::File;
+use std::io::{BufWriter, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+use md5::{Digest, Md5};
+use rubato::{
+    Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
+};
+use symphonia::core::audio::SampleBuffer;
+use symphonia::core::codecs::{CODEC_TYPE_NULL, DecoderOptions};
+use symphonia::core::errors::Error as SymError;
+use symphonia::core::formats::FormatOptions;
+use symphonia::core::io::MediaSourceStream;
+use symphonia::core::meta::MetadataOptions;
+use symphonia::core::probe::Hint;
+
+use super::pcm::{PcmLayout, PcmReader};
+use crate::error::IoContext;
+use crate::msf::SAMPLE_RATE;
+use crate::project::{ChannelMap, SourceInfo};
+use crate::{Error, Result};
+
+fn bad(path: &Path, reason: impl ToString) -> Error {
+    Error::Audio {
+        path: path.to_path_buf(),
+        reason: reason.to_string(),
+    }
+}
+
+/// Reads stream information with symphonia (FLAC, MP3, Ogg Vorbis and others).
+pub fn probe_compressed(path: &Path) -> Result<SourceInfo> {
+    let (format, track) = open_symphonia(path)?;
+    drop(format);
+    let p = &track.codec_params;
+    Ok(SourceInfo {
+        format: path
+            .extension()
+            .map(|e| e.to_string_lossy().to_uppercase())
+            .unwrap_or_default(),
+        sample_rate: p
+            .sample_rate
+            .ok_or_else(|| bad(path, "unknown sample rate"))?,
+        channels: p.channels.map(|c| c.count() as u16).unwrap_or(2),
+        bits: p.bits_per_sample.unwrap_or(16) as u16,
+        float: false,
+        frames: p.n_frames.unwrap_or(0),
+    })
+}
+
+fn open_symphonia(
+    path: &Path,
+) -> Result<(
+    Box<dyn symphonia::core::formats::FormatReader>,
+    symphonia::core::formats::Track,
+)> {
+    let file = File::open(path).at(path)?;
+    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    let mut hint = Hint::new();
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        hint.with_extension(ext);
+    }
+    let probed = symphonia::default::get_probe()
+        .format(
+            &hint,
+            mss,
+            &FormatOptions::default(),
+            &MetadataOptions::default(),
+        )
+        .map_err(|e| bad(path, e))?;
+    let format = probed.format;
+    let track = format
+        .tracks()
+        .iter()
+        .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
+        .cloned()
+        .ok_or_else(|| bad(path, "no audio stream"))?;
+    Ok((format, track))
+}
+
+/// Cache file name for a source, stable across runs for the same file contents on disk.
+pub fn cache_path(cache_dir: &Path, source: &Path) -> Result<PathBuf> {
+    let meta = std::fs::metadata(source).at(source)?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let key = format!(
+        "{}|{}|{}|{}",
+        source.display(),
+        meta.len(),
+        mtime,
+        SAMPLE_RATE
+    );
+    let hash: String = Md5::digest(key.as_bytes())[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let stem = source
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    Ok(cache_dir.join(format!("{stem}-{hash}.wav")))
+}
+
+/// Streams interleaved stereo f32 into a 32-bit float WAV, patching sizes at the end.
+struct FloatWavWriter {
+    path: PathBuf,
+    out: BufWriter<File>,
+    frames: u64,
+}
+
+impl FloatWavWriter {
+    fn create(path: &Path) -> Result<Self> {
+        let mut out = BufWriter::new(File::create(path).at(path)?);
+        let mut h = Vec::with_capacity(44);
+        h.extend_from_slice(b"RIFF\0\0\0\0WAVEfmt ");
+        h.extend_from_slice(&16u32.to_le_bytes());
+        h.extend_from_slice(&3u16.to_le_bytes());
+        h.extend_from_slice(&2u16.to_le_bytes());
+        h.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
+        h.extend_from_slice(&(SAMPLE_RATE * 8).to_le_bytes());
+        h.extend_from_slice(&8u16.to_le_bytes());
+        h.extend_from_slice(&32u16.to_le_bytes());
+        h.extend_from_slice(b"data\0\0\0\0");
+        out.write_all(&h).at(path)?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            out,
+            frames: 0,
+        })
+    }
+
+    fn write(&mut self, left: &[f32], right: &[f32]) -> Result<()> {
+        let mut b = Vec::with_capacity(left.len() * 8);
+        for (l, r) in left.iter().zip(right) {
+            b.extend_from_slice(&l.to_le_bytes());
+            b.extend_from_slice(&r.to_le_bytes());
+        }
+        self.frames += left.len() as u64;
+        self.out.write_all(&b).at(&self.path)
+    }
+
+    fn finish(mut self) -> Result<u64> {
+        let data = self.frames * 8;
+        if data + 36 > u32::MAX as u64 {
+            return Err(bad(&self.path, "converted file larger than 4 GB"));
+        }
+        self.out.seek(SeekFrom::Start(4)).at(&self.path)?;
+        self.out
+            .write_all(&((data + 36) as u32).to_le_bytes())
+            .at(&self.path)?;
+        self.out.seek(SeekFrom::Start(40)).at(&self.path)?;
+        self.out
+            .write_all(&(data as u32).to_le_bytes())
+            .at(&self.path)?;
+        self.out.flush().at(&self.path)?;
+        Ok(self.frames)
+    }
+}
+
+/// Feeds planar stereo blocks at any rate and writes 44.1 kHz output.
+struct RateConverter {
+    resampler: Option<SincFixedIn<f32>>,
+    pending: [Vec<f32>; 2],
+    ratio: f64,
+    input_frames: u64,
+    to_skip: usize,
+    writer: FloatWavWriter,
+}
+
+impl RateConverter {
+    fn new(rate: u32, writer: FloatWavWriter) -> Result<Self> {
+        let ratio = SAMPLE_RATE as f64 / rate as f64;
+        let resampler = if rate == SAMPLE_RATE {
+            None
+        } else {
+            let params = SincInterpolationParameters {
+                sinc_len: 256,
+                f_cutoff: 0.95,
+                interpolation: SincInterpolationType::Cubic,
+                oversampling_factor: 256,
+                window: WindowFunction::BlackmanHarris2,
+            };
+            Some(
+                SincFixedIn::<f32>::new(ratio, 1.0, params, 4096, 2)
+                    .map_err(|e| bad(&writer.path, e))?,
+            )
+        };
+        let to_skip = resampler.as_ref().map_or(0, |r| r.output_delay());
+        Ok(Self {
+            resampler,
+            pending: [Vec::new(), Vec::new()],
+            ratio,
+            input_frames: 0,
+            to_skip,
+            writer,
+        })
+    }
+
+    fn emit(&mut self, mut l: Vec<f32>, mut r: Vec<f32>, limit: Option<u64>) -> Result<()> {
+        let skip = self.to_skip.min(l.len());
+        self.to_skip -= skip;
+        l.drain(..skip);
+        r.drain(..skip);
+        if let Some(max) = limit {
+            let room = max.saturating_sub(self.writer.frames) as usize;
+            l.truncate(room);
+            r.truncate(room);
+        }
+        self.writer.write(&l, &r)
+    }
+
+    fn push(&mut self, l: &[f32], r: &[f32]) -> Result<()> {
+        self.input_frames += l.len() as u64;
+        if self.resampler.is_none() {
+            return self.writer.write(l, r);
+        }
+        self.pending[0].extend_from_slice(l);
+        self.pending[1].extend_from_slice(r);
+        loop {
+            let rs = self.resampler.as_mut().unwrap();
+            let need = rs.input_frames_next();
+            if self.pending[0].len() < need {
+                return Ok(());
+            }
+            let input: Vec<Vec<f32>> = self
+                .pending
+                .iter_mut()
+                .map(|p| p.drain(..need).collect())
+                .collect();
+            let out = rs
+                .process(&input, None)
+                .map_err(|e| bad(&self.writer.path, e))?;
+            let [ol, or]: [Vec<f32>; 2] = out.try_into().unwrap();
+            self.emit(ol, or, None)?;
+        }
+    }
+
+    fn finish(mut self) -> Result<u64> {
+        if self.resampler.is_some() {
+            let total = (self.input_frames as f64 * self.ratio).round() as u64;
+            let rest: Vec<Vec<f32>> = self.pending.iter_mut().map(std::mem::take).collect();
+            let mut first = true;
+            while self.writer.frames < total {
+                let rs = self.resampler.as_mut().unwrap();
+                let out = if first {
+                    rs.process_partial(Some(&rest), None)
+                } else {
+                    rs.process_partial(None::<&[Vec<f32>]>, None)
+                }
+                .map_err(|e| bad(&self.writer.path, e))?;
+                first = false;
+                let [ol, or]: [Vec<f32>; 2] = out.try_into().unwrap();
+                if ol.is_empty() && self.to_skip == 0 {
+                    break;
+                }
+                self.emit(ol, or, Some(total))?;
+            }
+        }
+        self.writer.finish()
+    }
+}
+
+/// Converts any readable audio file to a 44.1 kHz stereo float WAV at `dest`.
+/// Returns the number of frames written.
+pub fn convert(
+    path: &Path,
+    pcm: Option<&PcmLayout>,
+    map: ChannelMap,
+    dest: &Path,
+    progress: &mut dyn FnMut(f32) -> bool,
+) -> Result<u64> {
+    if let Some(dir) = dest.parent() {
+        std::fs::create_dir_all(dir).at(dir)?;
+    }
+    let tmp = dest.with_extension("partial");
+    let result = convert_into(path, pcm, map, &tmp, progress);
+    match result {
+        Ok(frames) => {
+            std::fs::rename(&tmp, dest).at(dest)?;
+            Ok(frames)
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(e)
+        }
+    }
+}
+
+fn split(interleaved: &[f32], ch: usize, map: ChannelMap) -> (Vec<f32>, Vec<f32>) {
+    let n = interleaved.len() / ch.max(1);
+    let mut l = Vec::with_capacity(n);
+    let mut r = Vec::with_capacity(n);
+    for f in interleaved.chunks(ch) {
+        let a = f[0];
+        let b = if ch > 1 { f[1] } else { a };
+        let (x, y) = match map {
+            ChannelMap::Both => (a, b),
+            ChannelMap::Left => (a, 0.0),
+            ChannelMap::Right => (0.0, a),
+        };
+        l.push(x);
+        r.push(y);
+    }
+    (l, r)
+}
+
+fn convert_into(
+    path: &Path,
+    pcm: Option<&PcmLayout>,
+    map: ChannelMap,
+    tmp: &Path,
+    progress: &mut dyn FnMut(f32) -> bool,
+) -> Result<u64> {
+    let writer = FloatWavWriter::create(tmp)?;
+    if let Some(layout) = pcm {
+        let mut conv = RateConverter::new(layout.sample_rate, writer)?;
+        let mut reader = PcmReader::open(path, layout.clone(), map)?;
+        let mut buf = vec![0f32; 2 * 65_536];
+        let mut pos = 0;
+        while pos < layout.frames {
+            let n = (layout.frames - pos).min(65_536) as usize;
+            reader.read(pos, &mut buf[..2 * n])?;
+            let (l, r) = split(&buf[..2 * n], 2, ChannelMap::Both);
+            conv.push(&l, &r)?;
+            pos += n as u64;
+            if !progress(pos as f32 / layout.frames as f32) {
+                return Err(Error::Cancelled);
+            }
+        }
+        return conv.finish();
+    }
+
+    let (mut format, track) = open_symphonia(path)?;
+    let rate = track
+        .codec_params
+        .sample_rate
+        .ok_or_else(|| bad(path, "unknown sample rate"))?;
+    let total = track.codec_params.n_frames.unwrap_or(0);
+    let mut decoder = symphonia::default::get_codecs()
+        .make(&track.codec_params, &DecoderOptions::default())
+        .map_err(|e| bad(path, e))?;
+    let mut conv = RateConverter::new(rate, writer)?;
+    let mut sample_buf: Option<SampleBuffer<f32>> = None;
+    let mut decoded = 0u64;
+    loop {
+        let packet = match format.next_packet() {
+            Ok(p) => p,
+            Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(SymError::ResetRequired) => break,
+            Err(e) => return Err(bad(path, e)),
+        };
+        if packet.track_id() != track.id {
+            continue;
+        }
+        let audio = match decoder.decode(&packet) {
+            Ok(a) => a,
+            Err(SymError::DecodeError(_)) => continue,
+            Err(e) => return Err(bad(path, e)),
+        };
+        let spec = *audio.spec();
+        let buf =
+            sample_buf.get_or_insert_with(|| SampleBuffer::new(audio.capacity() as u64, spec));
+        if buf.capacity() < audio.capacity() * spec.channels.count() {
+            *buf = SampleBuffer::new(audio.capacity() as u64, spec);
+        }
+        buf.copy_interleaved_ref(audio);
+        let (l, r) = split(buf.samples(), spec.channels.count(), map);
+        decoded += l.len() as u64;
+        conv.push(&l, &r)?;
+        if total > 0 && !progress(decoded as f32 / total as f32) {
+            return Err(Error::Cancelled);
+        }
+    }
+    conv.finish()
+}
