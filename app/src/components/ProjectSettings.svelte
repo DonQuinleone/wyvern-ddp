@@ -27,7 +27,8 @@
 
   function makeDefaults() {
     if (!doc) return;
-    app.settings.projectDefaults = structuredClone($state.snapshot(doc.project.settings));
+    const { language, charset } = doc.project.album;
+    app.settings.projectDefaults = { ...structuredClone($state.snapshot(doc.project.settings)), cdtext_language: language, cdtext_charset: charset };
     app.saveSettings();
     app.notify("ok", "New projects will start with these settings.");
   }

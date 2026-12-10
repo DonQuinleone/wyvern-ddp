@@ -337,6 +337,9 @@ pub struct ProjectSettings {
     pub pq_sheet_name: String,
     /// TPDF dither when the DDP is rendered to 16 bits; without it samples are rounded.
     pub ddp_dither: bool,
+    /// CD-Text language code and character set a new project starts with.
+    pub cdtext_language: u8,
+    pub cdtext_charset: Charset,
     /// Track table columns shown; missing keys fall back to the app's defaults.
     pub columns: std::collections::BTreeMap<String, bool>,
     /// Track table column keys in display order; columns not listed follow in their usual order.
@@ -360,6 +363,8 @@ impl Default for ProjectSettings {
             pq_notes: String::new(),
             pq_sheet_name: "{folder} PQ sheet".into(),
             ddp_dither: true,
+            cdtext_language: LANGUAGE_ENGLISH,
+            cdtext_charset: Charset::Latin1,
             columns: Default::default(),
             column_order: Vec::new(),
         }

@@ -16,6 +16,18 @@ export interface Genre {
 
 export type Charset = "latin1" | "ms-jis";
 
+/** Codes from the CD-Text language table (EBU Tech 3258). */
+export const CDTEXT_LANGUAGES: { code: number; name: string }[] = [
+  { code: 0x09, name: "English" },
+  { code: 0x08, name: "German" },
+  { code: 0x0a, name: "Spanish" },
+  { code: 0x0f, name: "French" },
+  { code: 0x15, name: "Italian" },
+  { code: 0x1d, name: "Dutch" },
+  { code: 0x28, name: "Swedish" },
+  { code: 0x69, name: "Japanese" },
+];
+
 export interface Album {
   text: TextFields;
   upc: string;
@@ -164,6 +176,9 @@ export interface ProjectSettings {
   pq_sheet_name: string;
   /** TPDF dither in the 44.1 kHz, 16-bit render of the DDP. */
   ddp_dither: boolean;
+  /** CD-Text language code and character set a new project starts with. */
+  cdtext_language: number;
+  cdtext_charset: Charset;
   columns: Record<string, boolean>;
   column_order: string[];
 }
@@ -187,6 +202,8 @@ export const defaultProjectSettings = (): ProjectSettings => ({
   pq_notes: "",
   pq_sheet_name: "{folder} PQ sheet",
   ddp_dither: true,
+  cdtext_language: 9,
+  cdtext_charset: "latin1",
   columns: {},
   column_order: [],
 });

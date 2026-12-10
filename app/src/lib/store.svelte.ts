@@ -579,6 +579,10 @@ class App {
       const rate = project?.settings.sample_rate;
       d.project.settings = structuredClone($state.snapshot(this.settings.projectDefaults));
       if (rate) d.project.settings.sample_rate = rate;
+      if (!project) {
+        d.project.album.language = d.project.settings.cdtext_language ?? 9;
+        d.project.album.charset = d.project.settings.cdtext_charset ?? "latin1";
+      }
     }
     this.docs.push(d);
     this.active = this.docs.length - 1;
