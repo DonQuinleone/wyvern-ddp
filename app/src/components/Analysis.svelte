@@ -12,7 +12,8 @@
   // Normalise.
   let target = $state(-0.3);
   let useTrue = $state(true);
-  let together = $state(false);
+  /** Each clip on its own, or one shift for all, measured from the files or from the clips as they now play. */
+  let relation = $state<"each" | "files" | "clips">("each");
   const ids = $derived(doc.selection.kind === "clips" && doc.selection.ids.length ? doc.selection.ids : doc.project.clips.map((c) => c.id));
 
   async function normalise() {
@@ -25,15 +26,21 @@
         const [sp, tp] = await api.regionPeak(snap, c.source, c.offset, c.length);
         peaks[id] = useTrue ? tp : sp;
       }
-      const loudest = Math.max(...Object.values(peaks));
+      const gains = Object.fromEntries(ids.map((id) => [id, snap.clips.find((c) => c.id === id)!.gain_db]));
+      const together = ids.length > 1 && relation !== "each";
+      const playing = (id: number) => peaks[id] + (relation === "clips" ? gains[id] : 0);
+      const loudest = Math.max(...ids.map(playing));
       if (!isFinite(loudest)) {
         app.notify("error", "The selected clips are silent.");
         return;
       }
+      const gain = (id: number) => {
+        if (!together) return target - peaks[id];
+        return (relation === "clips" ? gains[id] : 0) + target - loudest;
+      };
       doc.edit("Normalise", (p) => {
         for (const id of ids) {
-          const peak = together ? loudest : peaks[id];
-          if (isFinite(peak)) p.clips.find((c) => c.id === id)!.gain_db = Math.round((target - peak) * 100) / 100;
+          if (isFinite(peaks[id])) p.clips.find((c) => c.id === id)!.gain_db = Math.round(gain(id) * 100) / 100;
         }
       });
       app.notify("ok", `Normalised ${ids.length} ${ids.length === 1 ? "clip" : "clips"} to ${target} ${useTrue ? "dBTP" : "dBFS"}.`);
@@ -129,7 +136,16 @@
     <p class="note">Sets clip gain so the loudest point of {ids.length === doc.project.clips.length ? "every clip" : `the ${ids.length} selected ${ids.length === 1 ? "clip" : "clips"}`} reaches the target.</p>
     <label class="row">Target <span class="pair"><input type="number" step="0.1" max="0" bind:value={target} /> {useTrue ? "dBTP" : "dBFS"}</span></label>
     <label class="check"><input type="checkbox" bind:checked={useTrue} /> Measure true peak (oversampled) rather than sample peak</label>
-    <label class="check"><input type="checkbox" bind:checked={together} disabled={ids.length < 2} /> Keep the clips' levels relative to each other</label>
+    <div class="choices" role="radiogroup" aria-label="Levels">
+      <label class="check"><input type="radio" bind:group={relation} value="each" /> Each clip on its own</label>
+      <label class="check"><input type="radio" bind:group={relation} value="files" disabled={ids.length < 2} /> Together, relative to the files' original levels</label>
+      <label class="check"><input type="radio" bind:group={relation} value="clips" disabled={ids.length < 2} /> Together, relative to the clips' current levels</label>
+    </div>
+    {#if relation === "files" && ids.length > 1}
+      <p class="hint">Every clip gets the same gain, set by the loudest file. Gain differences between the clips are lost.</p>
+    {:else if relation === "clips" && ids.length > 1}
+      <p class="hint">Every clip's gain moves by the same amount, so the loudest clip at its current gain reaches the target and the differences between clips stay.</p>
+    {/if}
   {:else if mode === "peaks"}
     {#if busy}<p class="note">Scanning the whole disc…</p>
     {:else if peaks}
@@ -213,6 +229,9 @@
     align-items: center;
     color: var(--text);
     margin-bottom: 6px;
+  }
+  .choices {
+    margin-top: 10px;
   }
   .sum b {
     font-weight: 500;
