@@ -464,6 +464,8 @@ class App {
   meters = $state<Meters | null>(null);
   playing = $state(false);
   dialog = $state<string | null>(null);
+  /** Tracks the export dialog is limited to, or null for all of them. */
+  exportOnly = $state<number[] | null>(null);
   /** The fade being edited in the fade editor. */
   fades = $state<{ clip: number; side: "in" | "out" } | null>(null);
   /** Rewrites the project on its way to the player while a fade is auditioned; never saved or undone. */

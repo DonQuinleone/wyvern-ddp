@@ -230,6 +230,13 @@
     const items: MenuItem[] = [
       { label: `Play track ${d.trackNo(i)}`, action: () => app.play(t.start * SPF) },
       { label: "Preview transition", disabled: i === 0, action: () => app.previewTransition(i) },
+      {
+        label: rows.length > 1 ? `Export ${rows.length} tracks…` : "Export this track…",
+        action: () => {
+          app.exportOnly = [...rows].sort((a, b) => a - b);
+          app.dialog = "export-tracks";
+        },
+      },
       { sep: true },
     ];
     if (col === "isrc") items.push({ label: "Fill ISRCs down, counting up", action: () => fillIsrcDown(i) });

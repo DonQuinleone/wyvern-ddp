@@ -799,3 +799,19 @@ fn pq_sheet_pdf() {
     let pages = count(b"/Type /Page") - count(b"/Type /Pages");
     assert!(pages >= 3, "{pages} pages");
 }
+
+#[test]
+fn only_the_chosen_tracks_are_exported() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (p, _) = album(tmp.path());
+    let opts = AudioExportOptions {
+        only: vec![1],
+        ..Default::default()
+    };
+    let paths = export_tracks(&p, &tmp.path().join("out"), &opts, &mut |_| true).unwrap();
+    let names: Vec<_> = paths
+        .iter()
+        .map(|p| p.file_name().unwrap().to_string_lossy().to_string())
+        .collect();
+    assert_eq!(names, ["02 Café_Bar.wav"]);
+}

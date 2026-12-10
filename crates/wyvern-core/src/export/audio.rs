@@ -91,6 +91,8 @@ pub struct AudioExportOptions {
     pub mp3_quality: u8,
     /// Ogg Vorbis quality, -0.1 to 1.0 (the oggenc scale divided by ten).
     pub ogg_quality: f32,
+    /// Tracks to export, counted over the whole project from 0; empty exports every track.
+    pub only: Vec<usize>,
 }
 
 impl Default for AudioExportOptions {
@@ -113,6 +115,7 @@ impl Default for AudioExportOptions {
             mp3_bitrate: 320,
             mp3_quality: 0,
             ogg_quality: 0.6,
+            only: Vec::new(),
         }
     }
 }
@@ -423,6 +426,9 @@ pub fn export_tracks(
         .iter()
         .enumerate()
         .flat_map(|(k, d)| (0..d.tracks.len()).map(move |i| (k, i)))
+        .enumerate()
+        .filter(|(n, _)| opts.only.is_empty() || opts.only.contains(n))
+        .map(|(_, t)| t)
         .collect();
     let regions = tracks
         .iter()

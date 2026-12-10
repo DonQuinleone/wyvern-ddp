@@ -23,6 +23,7 @@ export interface AudioExportOptions {
   mp3_bitrate: number;
   mp3_quality: number;
   ogg_quality: number;
+  only?: number[];
 }
 
 export const isLossy = (f: AudioFormat) => f === "mp3" || f === "ogg";

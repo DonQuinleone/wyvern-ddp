@@ -1,7 +1,7 @@
 <script lang="ts">
   import { open, save } from "@tauri-apps/plugin-dialog";
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
-  import { onMount } from "svelte";
+  import { onDestroy, onMount } from "svelte";
   import { exportsApi, defaultAudioExport, exportRate, isLossy, type AudioExportOptions } from "../lib/exports";
   import { app, importOptions } from "../lib/store.svelte";
   import { khz, PROJECT_RATES } from "../lib/types";
@@ -37,15 +37,18 @@
   const audioModes = ["export-tracks", "export-disc", "export-cue"];
 
   /** The options as sent: the project rate filled in. */
+  const only = app.exportOnly;
+  onDestroy(() => (app.exportOnly = null));
+
   function resolved(): AudioExportOptions {
     const o = $state.snapshot(opts) as AudioExportOptions;
-    return { ...o, sample_rate: exportRate(o, projectRate) };
+    return { ...o, sample_rate: exportRate(o, projectRate), only: only ?? [] };
   }
 
   $effect(() => {
     localStorage.setItem("audio-export", JSON.stringify(opts));
     if (mode === "export-tracks" && doc.project.tracks.length)
-      exportsApi.filename(doc.snapshot, 0, resolved()).then((n) => (preview = n)).catch(() => (preview = ""));
+      exportsApi.filename(doc.snapshot, only?.[0] ?? 0, resolved()).then((n) => (preview = n)).catch(() => (preview = ""));
   });
 
   $effect(() => {
@@ -76,7 +79,7 @@
         const dir = await open({ directory: true, title: "Export the tracks into" });
         if (!dir) return;
         const files = await exportsApi.tracks(p, dir as string, o);
-        done(`Exported ${files.length} tracks.`, files[0]);
+        done(files.length === 1 ? "Exported 1 track." : `Exported ${files.length} tracks.`, files[0]);
       } else if (mode === "export-disc") {
         const path = await save({ defaultPath: `${base}.${ext}`, filters: [{ name: "Audio", extensions: [ext] }] });
         if (!path) return;
@@ -175,7 +178,7 @@
 </script>
 
 {#if mode !== "import-cue"}
-  <Dialog title={titles[mode]} onclose={() => (app.dialog = null)}>
+  <Dialog title={only && mode === "export-tracks" ? (only.length === 1 ? `Export track ${doc.trackNo(only[0])}` : `Export ${only.length} tracks`) : titles[mode]} onclose={() => (app.dialog = null)}>
     {#if doc.discCount > 1 && discModes.includes(mode)}
       <label class="row">CD
         <select bind:value={disc}>
@@ -253,7 +256,7 @@
         <label class="row">File names <input class="mono" bind:value={opts.filename_template} /></label>
         <p class="hint">
           Use {"{track}"}, {"{track:02}"}, {"{disc}"}, {"{title}"}, {"{performer}"}, {"{album}"}, {"{album_performer}"}, {"{isrc}"}, {"{upc}"}, {"{rate}"}, {"{bits}"}.{#if doc.discCount > 1}
-            Tracks are numbered from 1 on each CD, so add {"{disc}"} to keep the names apart.{/if}{#if preview}{" "}Track 1 becomes <b>{preview}</b>.{/if}
+            Tracks are numbered from 1 on each CD, so add {"{disc}"} to keep the names apart.{/if}{#if preview}{" "}Track {only ? doc.trackNo(only[0]) : 1} becomes <b>{preview}</b>.{/if}
         </p>
         <label class="check"><input type="checkbox" bind:checked={opts.subfolder_from_album} /> Put the files in a folder named after the album</label>
       {/if}
