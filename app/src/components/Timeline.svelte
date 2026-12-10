@@ -210,9 +210,9 @@
       }
       // Gain line.
       const gy = Math.round(gainY(clip.gain_db, y)) + 0.5;
-      g.fillStyle = gainDrag === clip.id ? c.accent : c.text;
-      g.globalAlpha = gainDrag === clip.id ? 1 : 0.3;
-      g.fillRect(x0, gy - 0.5, x1 - x0, 1);
+      g.fillStyle = c.accent;
+      g.globalAlpha = gainDrag === clip.id ? 1 : 0.75;
+      g.fillRect(x0, gy - 1, x1 - x0, 2);
       g.globalAlpha = 1;
       if (gainDrag === clip.id) {
         const text = `${clip.gain_db > 0 ? "+" : ""}${clip.gain_db.toFixed(1)} dB`;

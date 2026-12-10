@@ -147,10 +147,8 @@
         </label>
         <p class="note">Wyvern resamples playback when the device runs at another rate. A size the device refuses falls back to its default. Smaller buffers respond sooner but may crackle.</p>
         <h4>Transition preview</h4>
-        <label class="row">Play <span class="pair">
-          <input type="number" min="1" max="30" bind:value={s.transitionPre} onchange={save} /> s before,
-          <input type="number" min="1" max="30" bind:value={s.transitionPost} onchange={save} /> s after the track starts</span>
-        </label>
+        <label class="row">Play before the next track <span class="pair"><input type="number" min="1" max="30" bind:value={s.transitionPre} onchange={save} /> s</span></label>
+        <label class="row">Play after it starts <span class="pair"><input type="number" min="1" max="30" bind:value={s.transitionPost} onchange={save} /> s</span></label>
         <label class="check"><input type="checkbox" bind:checked={s.transitionCountPause} onchange={save} /> Count the pause in the times</label>
         <p class="note">Off: both times are measured from index 01. On: the time before is measured from the start of the pause, so the whole pause plays.</p>
         <label class="check"><input type="checkbox" bind:checked={s.followPlayhead} onchange={save} /> Scroll the timeline to follow playback</label>
@@ -176,10 +174,8 @@
         <p class="note">Off: integrated loudness, loudness range and the true-peak maximum start again each time playback starts. Either way, Reset meters starts them again.</p>
         <h4>Cycle</h4>
         <label class="check"><input type="checkbox" bind:checked={s.autoCycle} onchange={save} /> With no range set on the ruler, cycle around the playhead</label>
-        <label class="row">Range <span class="pair">
-          <input type="number" min="1" max="60" bind:value={s.autoCycleBefore} onchange={save} disabled={!s.autoCycle} /> s before,
-          <input type="number" min="1" max="60" bind:value={s.autoCycleAfter} onchange={save} disabled={!s.autoCycle} /> s after the playhead</span>
-        </label>
+        <label class="row">Before the playhead <span class="pair"><input type="number" min="1" max="60" bind:value={s.autoCycleBefore} onchange={save} disabled={!s.autoCycle} /> s</span></label>
+        <label class="row">After the playhead <span class="pair"><input type="number" min="1" max="60" bind:value={s.autoCycleAfter} onchange={save} disabled={!s.autoCycle} /> s</span></label>
       {:else if tab === "ddp"}
         <p class="note">The checksum file name, UPC repetition and PQ notes are project settings (File, Project Settings).</p>
         <label class="check"><input type="checkbox" bind:checked={s.verifyAfterWrite} onchange={save} /> Verify the image after writing it</label>
