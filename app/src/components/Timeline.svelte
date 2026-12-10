@@ -814,10 +814,54 @@
         { label: "Add index here", disabled: d.trackAt(at) < 0, action: () => addIndexAt(at) },
         { label: "Move end of disc here", action: () => d.edit("Move end", (p) => (p.end = Math.max(at, 1))) },
         { sep: true },
-        { label: "Add lane", action: () => d.edit("Add lane", (p) => p.lanes.push({ id: p.next_id++, name: String(p.lanes.length + 1), muted: false })) },
+        ...laneItems(h.kind === "lane" ? h.lane : -1),
       ];
     }
     menu = { x: e.clientX, y: e.clientY, items };
+  }
+
+  /** Menu items for lane li, or only Add lane when the click is on no lane. */
+  function laneItems(li: number): MenuItem[] {
+    const d = doc!;
+    const lane = d.project.lanes[li];
+    const add: MenuItem = { label: "Add lane", action: () => d.edit("Add lane", (p) => p.lanes.push({ id: p.next_id++, name: String(p.lanes.length + 1), muted: false })) };
+    if (!lane) return [add];
+    return [
+      { label: lane.muted ? "Unmute lane" : "Mute lane", action: () => d.edit("Mute lane", (p) => (p.lanes[li].muted = !lane.muted)) },
+      add,
+      { label: "Remove lane", disabled: d.project.lanes.length < 2, action: () => removeLane(lane.id) },
+    ];
+  }
+
+  function laneMenu(e: MouseEvent, li: number) {
+    e.preventDefault();
+    e.stopPropagation();
+    menu = { x: e.clientX, y: e.clientY, items: laneItems(li) };
+  }
+
+  /** Removes a lane, asking first when it holds clips, which go with it. */
+  async function removeLane(id: number) {
+    if (!doc) return;
+    const d = doc;
+    const n = d.project.clips.filter((c) => c.lane === id).length;
+    if (n) {
+      const a = await app.choose({
+        title: "Remove lane",
+        message: [`This lane holds ${n === 1 ? "a clip" : `${n} clips`}. Removing the lane deletes ${n === 1 ? "it" : "them"} too.`],
+        choices: [
+          { id: "keep", label: "Cancel" },
+          { id: "remove", label: n === 1 ? "Remove lane and clip" : "Remove lane and clips", primary: true },
+        ],
+      });
+      if (a?.id !== "remove") return;
+    }
+    d.edit("Remove lane", (p) => {
+      if (p.lanes.length < 2) return;
+      p.clips = p.clips.filter((c) => c.lane !== id);
+      p.lanes = p.lanes.filter((l) => l.id !== id);
+      p.sources = p.sources.filter((s) => p.clips.some((c) => c.source === s.id));
+    });
+    if (n) d.selection = { kind: "none" };
   }
 
   export function addIndexAt(frame: number) {
@@ -1051,7 +1095,8 @@
         class:on={lane.muted}
         style:top="{TOP + i * LANE + 8}px"
         title={lane.muted ? "Unmute lane" : "Mute lane"}
-        onclick={() => doc.edit("Mute lane", (p) => (p.lanes[i].muted = !p.lanes[i].muted))}>M</button
+        onclick={() => doc.edit("Mute lane", (p) => (p.lanes[i].muted = !p.lanes[i].muted))}
+        oncontextmenu={(e) => laneMenu(e, i)}>M</button
       >
     {/each}
     {#if doc.project.clips.length === 0}
