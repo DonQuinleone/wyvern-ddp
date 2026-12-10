@@ -94,6 +94,7 @@ export interface ProjectSettings {
   upc_on_every_entry: boolean;
   pq_notes: string;
   columns: Record<string, boolean>;
+  column_order: string[];
 }
 
 export const defaultProjectSettings = (): ProjectSettings => ({
@@ -109,6 +110,7 @@ export const defaultProjectSettings = (): ProjectSettings => ({
   upc_on_every_entry: true,
   pq_notes: "",
   columns: {},
+  column_order: [],
 });
 
 export interface Project {

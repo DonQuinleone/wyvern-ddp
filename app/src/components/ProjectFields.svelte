@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { COLUMNS } from "../lib/store.svelte";
+  import { orderColumns } from "../lib/store.svelte";
   import { msf } from "../lib/time";
   import type { ProjectSettings } from "../lib/types";
 
@@ -18,6 +18,13 @@
 
   const num = (e: Event) => Math.max(0, Math.round(Number((e.currentTarget as HTMLInputElement).value) || 0));
   const frames = (k: Key) => (e: Event) => set(k, num(e) as never);
+  const ordered = $derived(orderColumns(value.column_order));
+
+  function shift(i: number, by: -1 | 1) {
+    const keys = ordered.map((c) => c.key);
+    [keys[i], keys[i + by]] = [keys[i + by], keys[i]];
+    set("column_order", keys);
+  }
 </script>
 
 {#if section === "disc"}
@@ -41,11 +48,31 @@
   <label class="check"><input type="checkbox" checked={value.upc_on_every_entry} onchange={(e) => set("upc_on_every_entry", e.currentTarget.checked)} /> Repeat the UPC/EAN on every PQ entry</label>
   <label class="row">PQ sheet notes <textarea rows="3" value={value.pq_notes} onchange={(e) => set("pq_notes", e.currentTarget.value)} placeholder="Printed under the header"></textarea></label>
 {:else}
-  <p class="note">Columns shown in the track table. You can also right-click the table header.</p>
-  {#each COLUMNS as c (c.key)}
-    <label class="check">
-      <input type="checkbox" checked={columns[c.key]} disabled={c.key === "title"} onchange={(e) => set("columns", { ...value.columns, [c.key]: e.currentTarget.checked })} />
-      {c.label}
-    </label>
-  {/each}
+  <p class="note">Columns shown in the track table, in order. You can also right-click the table header.</p>
+  <div class="cols">
+    {#each ordered as c, i (c.key)}
+      <label class="check">
+        <input type="checkbox" checked={columns[c.key]} disabled={c.key === "title"} onchange={(e) => set("columns", { ...value.columns, [c.key]: e.currentTarget.checked })} />
+        {c.label}
+      </label>
+      <span class="move">
+        <button class="ghost" title="Move earlier" aria-label="Move {c.label} earlier" disabled={i === 0} onclick={() => shift(i, -1)}>↑</button>
+        <button class="ghost" title="Move later" aria-label="Move {c.label} later" disabled={i === ordered.length - 1} onclick={() => shift(i, 1)}>↓</button>
+      </span>
+    {/each}
+  </div>
 {/if}
+
+<style>
+  .cols {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: center;
+    gap: 2px 12px;
+  }
+  .move button {
+    min-height: 22px;
+    height: 22px;
+    padding: 0 7px;
+  }
+</style>

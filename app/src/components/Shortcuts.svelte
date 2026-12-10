@@ -3,8 +3,8 @@
   import Dialog from "./Dialog.svelte";
 
   const FIXED: Record<string, [string, string][]> = {
-    Editing: [["Shift + nudge", "Nudge by one second"], ["⌘C / ⌘V", "Copy selected clips, paste at the playhead"], ["⌘Z / ⇧⌘Z", "Undo or redo"], ["⌘A", "Select every clip"]],
-    Timeline: [["⌘0", "Zoom to fit"], ["⌘ + scroll", "Zoom around the pointer"], ["Shift + scroll", "Scroll sideways"], ["Drag on the ruler", "Set the cycle range"], ["Alt + drag a track marker", "Move it without its pause"], ["Double-click the marker strip", "Add a track"]],
+    Editing: [["Shift + Delete", "Delete only the selected clips"], ["Alt + Delete", "Delete the selected clips and close the gap"], ["Shift + nudge", "Nudge by one second"], ["⌘C / ⌘V", "Copy selected clips, paste at the playhead"], ["⌘Z / ⇧⌘Z", "Undo or redo"], ["⌘A", "Select every clip"]],
+    Timeline: [["⌘0", "Zoom to fit"], ["⌘ + scroll", "Zoom around the pointer"], ["Shift + scroll", "Scroll sideways"], ["Alt + scroll", "Waveform height"], ["Drag on the ruler", "Set the cycle range"], ["Alt + drag a track marker", "Move it without its pause"], ["Double-click the marker strip", "Add a track"]],
     Projects: [["⌘N / ⌘O / ⌘S", "New, open or save"], ["⌘I", "Add audio files"], ["⇧⌘D", "Write a DDP image"], ["⇧⌘E", "Export tracks"], ["⌘,", "Settings"]],
   };
 

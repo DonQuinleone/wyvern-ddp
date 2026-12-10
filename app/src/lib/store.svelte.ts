@@ -31,6 +31,10 @@ export interface Settings {
   pqLogoHeight: number;
   createdBy: string;
   timeDisplay: "msf" | "clock";
+  /** Show the time left in the current track rather than the time into it. */
+  trackRemaining: boolean;
+  /** Offer to reorder several files before adding them. */
+  sortOnImport: boolean;
   recent: string[];
   /** Single-key shortcuts: action id to KeyboardEvent.key. */
   keys: Record<string, string>;
@@ -50,12 +54,16 @@ export const KEY_ACTIONS: { id: string; label: string; group: string; key: strin
   { id: "add-track", label: "Add a track marker at the playhead", group: "Editing", key: "m" },
   { id: "add-index", label: "Add an index at the playhead", group: "Editing", key: "i" },
   { id: "slice", label: "Split clips at the playhead", group: "Editing", key: "s" },
-  { id: "delete", label: "Delete the selected clips or track marker", group: "Editing", key: "Delete" },
+  { id: "delete", label: "Delete the selected clips with their track markers, or the selected track marker", group: "Editing", key: "Delete" },
+  { id: "mute", label: "Mute or unmute the selected clips", group: "Editing", key: "u" },
+  { id: "track-end", label: "End the track at the playhead (its pause starts here)", group: "Editing", key: "e" },
   { id: "nudge-left", label: "Nudge selected clips one frame earlier", group: "Editing", key: "," },
   { id: "nudge-right", label: "Nudge selected clips one frame later", group: "Editing", key: "." },
   { id: "deselect", label: "Clear the selection", group: "Editing", key: "Escape" },
   { id: "zoom-in", label: "Zoom in", group: "Timeline", key: "=" },
   { id: "zoom-out", label: "Zoom out", group: "Timeline", key: "-" },
+  { id: "wave-taller", label: "Taller waveforms", group: "Timeline", key: "]" },
+  { id: "wave-shorter", label: "Shorter waveforms", group: "Timeline", key: "[" },
   { id: "shortcuts", label: "Show keyboard shortcuts", group: "Timeline", key: "?" },
 ];
 
@@ -70,6 +78,14 @@ export const defaultImport = (): TitleOptions => ({
   title_case: false,
   mono: "both",
 });
+
+export function orderColumns(order: string[]) {
+  const rank = (k: string) => {
+    const i = order.indexOf(k);
+    return i < 0 ? order.length + COLUMNS.findIndex((c) => c.key === k) : i;
+  };
+  return [...COLUMNS].sort((a, b) => rank(a.key) - rank(b.key));
+}
 
 export const defaultColumns = (): Record<string, boolean> =>
   Object.fromEntries(COLUMNS.map((c) => [c.key, !["songwriter", "composer", "arranger", "message"].includes(c.key)]));
@@ -109,6 +125,8 @@ export const defaultSettings = (): Settings => ({
   pqLogoHeight: 14,
   createdBy: "",
   timeDisplay: "msf",
+  trackRemaining: false,
+  sortOnImport: false,
   recent: [],
   keys: Object.fromEntries(KEY_ACTIONS.map((a) => [a.id, a.key])),
   reopen: true,
@@ -159,7 +177,7 @@ export class Doc {
   /** Selected table rows, for multi-row operations. */
   rows = $state<number[]>([]);
   playhead = $state(0);
-  view = $state({ start: 0, spp: 2048 });
+  view = $state({ start: 0, spp: 2048, amp: 1 });
   loop = $state<[number, number] | null>(null);
   cycle = $state(false);
   issues = $state<Issue[]>([]);
@@ -268,6 +286,11 @@ export class Doc {
   get maxFrames() {
     const s = this.project.settings;
     return (s.max_minutes * 60 + s.max_seconds) * 75;
+  }
+
+  /** Column definitions in the project's display order. */
+  get columnOrder() {
+    return orderColumns(this.project.settings.column_order);
   }
 
   /** Track table columns: the project's choice, falling back to the app's defaults for new columns. */

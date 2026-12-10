@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api } from "../lib/api";
-  import { app, COLUMNS } from "../lib/store.svelte";
+  import { app } from "../lib/store.svelte";
   import { msf, parseMsf, SPF } from "../lib/time";
   import { trackColor } from "../lib/colors";
   import type { TextKey } from "../lib/types";
@@ -9,7 +9,7 @@
   let { onaddindex }: { onaddindex: (frame: number) => void } = $props();
 
   const doc = $derived(app.doc);
-  const cols = $derived(doc ? COLUMNS.filter((c) => doc.columns[c.key]) : []);
+  const cols = $derived(doc ? doc.columnOrder.filter((c) => doc.columns[c.key]) : []);
   let menu = $state<{ x: number; y: number; items: MenuItem[] } | null>(null);
   const TEXT: TextKey[] = ["title", "performer", "songwriter", "composer", "arranger", "message"];
   let wrap = $state<HTMLDivElement>();
@@ -250,7 +250,7 @@
     menu = {
       x: e.clientX,
       y: e.clientY,
-      items: COLUMNS.map((c) => ({
+      items: doc!.columnOrder.map((c) => ({
         label: `${doc!.columns[c.key] ? "✓ " : "   "}${c.label}`,
         disabled: c.key === "title",
         action: () => {

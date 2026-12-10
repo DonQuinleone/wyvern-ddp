@@ -176,7 +176,7 @@
           const b0 = Math.max(0, Math.floor(src0 / 256));
           const b1 = Math.min(blocks, Math.max(b0 + 1, Math.floor((src0 + spp) / 256)));
           if (b0 >= blocks) break;
-          const gain = clipGainAt(clip, t0);
+          const gain = clipGainAt(clip, t0) * doc.view.amp;
           for (let ch = 0; ch < 2; ch++) {
             let lo = 127,
               hi = -128;
@@ -667,6 +667,10 @@
       zoom(Math.exp(e.deltaY * 0.01), local(e).x);
       return;
     }
+    if (e.altKey) {
+      doc.view.amp = Math.min(16, Math.max(0.25, doc.view.amp * Math.exp(-e.deltaY * 0.01)));
+      return;
+    }
     const dx = e.shiftKey ? e.deltaY : e.deltaX;
     doc.view.start = Math.max(0, doc.view.start + dx * doc.view.spp);
   }
@@ -729,23 +733,43 @@
         t.pregap != null && i > 0
           ? { label: "Remove pause", action: () => d.edit("Remove pause", (p) => (p.tracks[i].pregap = null)) }
           : { label: "Add 2-second pause", disabled: i === 0, action: () => d.edit("Add pause", (p) => (p.tracks[i].pregap = Math.max(0, p.tracks[i].start - 150))) },
-        { label: "Delete track marker", disabled: d.project.tracks.length === 1 && false, action: () => deleteTrack(i) },
+        { label: h.kind === "pregap" ? "Move pause start to the nearest clip edge" : "Move track start to the nearest clip edge", action: () => snapMarkerToEdge(i, h.kind) },
+        { label: "Delete track marker", action: () => deleteTrack(i) },
       ];
     } else if (h.kind === "index") {
-      items = [{ label: "Delete index", action: () => d.edit("Delete index", (p) => p.tracks[h.track].indexes.splice(h.index, 1)) }];
+      items = [
+        { label: "Move to the nearest clip edge", action: () => snapMarkerToEdge(h.track, "index", h.index) },
+        { label: "Delete index", action: () => d.edit("Delete index", (p) => p.tracks[h.track].indexes.splice(h.index, 1)) },
+      ];
     } else if (h.kind === "clip") {
       const c = h.clip;
+      const under = d.playhead > c.position && d.playhead < c.position + c.length;
+      const li = d.project.lanes.findIndex((l) => l.id === c.lane);
+      const ids = d.selection.kind === "clips" && d.selection.ids.includes(c.id) ? d.selection.ids : [c.id];
       items = [
-        { label: "Split at playhead", disabled: !(d.playhead > c.position && d.playhead < c.position + c.length), action: () => splitAt([d.playhead]) },
-        { label: c.muted ? "Unmute clip" : "Mute clip", action: () => d.edit("Mute clip", (p) => (p.clips.find((k) => k.id === c.id)!.muted = !c.muted)) },
-        { label: "Reset gain and fades", action: () => resetLevel([c.id]) },
+        { label: "Split at playhead", disabled: !under, action: () => splitAt([d.playhead]) },
+        {
+          label: "Split and start a track at playhead",
+          disabled: !under,
+          action: () => {
+            splitAt([d.playhead]);
+            addTrackAt(Math.round(d.playhead / SPF));
+          },
+        },
+        { label: c.muted ? "Unmute clip" : "Mute clip", action: () => toggleMute(ids) },
+        { label: "Reset gain and fades", action: () => resetLevel(ids) },
         { label: "Normalise…", action: () => (app.dialog = "normalize") },
+        { sep: true },
+        { label: "Move to the lane above", disabled: li <= 0, action: () => moveLane(ids, -1) },
+        { label: "Move to the lane below", action: () => moveLane(ids, 1) },
+        { label: "Copy", action: () => copyClips() },
         { sep: true },
         { label: "Replace audio file…", action: () => replaceFile(c.id) },
         { label: "Show in Finder", action: () => revealItemInDir(d.project.sources.find((s) => s.id === c.source)!.path).catch((e) => app.notify("error", String(e))) },
         { sep: true },
-        { label: "Delete clip", action: () => deleteClips([c.id]) },
-        { label: "Delete clip and close the gap", action: () => deleteClips([c.id], true) },
+        { label: "Delete clip only", action: () => deleteClips(ids) },
+        { label: "Delete clip and its track markers", action: () => deleteClips(ids, "markers") },
+        { label: "Delete clip and close the gap", action: () => deleteClips(ids, "close") },
       ];
     } else {
       items = [
@@ -781,10 +805,21 @@
     doc.selection = { kind: "none" };
   }
 
-  export function deleteClips(ids: number[], closeGap = false) {
+  /** Deletes clips; "markers" also removes the track markers and indexes over them, "close" also closes the gap. */
+  export function deleteClips(ids: number[], mode: "clips" | "markers" | "close" = "clips") {
     if (!doc) return;
     doc.edit("Delete clip", (p) => {
-      if (closeGap) {
+      if (mode === "markers") {
+        for (const g of p.clips.filter((c) => ids.includes(c.id))) {
+          const f0 = Math.floor(g.position / SPF) - 75;
+          const f1 = Math.ceil((g.position + g.length) / SPF);
+          const inside = (f: number) => f >= f0 && f < f1;
+          const kept = p.tracks.filter((t, i) => i === 0 || !inside(t.start));
+          if (kept.length) p.tracks = kept;
+          for (const t of p.tracks) t.indexes = t.indexes.filter((x) => !inside(x));
+        }
+      }
+      if (mode === "close") {
         // The span runs from the end of the previous clip on the lane, so the deleted clip's own
         // pause and track marker go with it and the following tracks keep their spacing.
         const gone = p.clips.filter((c) => ids.includes(c.id)).sort((a, b) => b.position - a.position);
@@ -812,6 +847,42 @@
       p.sources = p.sources.filter((s) => p.clips.some((c) => c.source === s.id));
     });
     doc.selection = { kind: "none" };
+  }
+
+  export function toggleMute(ids: number[]) {
+    if (!doc || !ids.length) return;
+    const on = !doc.project.clips.find((c) => c.id === ids[0])?.muted;
+    doc.edit(on ? "Mute clip" : "Unmute clip", (p) => p.clips.forEach((c) => ids.includes(c.id) && (c.muted = on)));
+  }
+
+  /** Moves clips to the neighbouring lane, adding a lane below if needed. */
+  export function moveLane(ids: number[], by: -1 | 1) {
+    if (!doc) return;
+    doc.edit("Move to lane", (p) => {
+      for (const c of p.clips.filter((k) => ids.includes(k.id))) {
+        const li = p.lanes.findIndex((l) => l.id === c.lane) + by;
+        if (li < 0) continue;
+        if (li >= p.lanes.length) p.lanes.push({ id: p.next_id++, name: String(p.lanes.length + 1), muted: false });
+        c.lane = p.lanes[li].id;
+      }
+    });
+  }
+
+  /** Moves a track start, pause start or index to the nearest clip start or end. */
+  export function snapMarkerToEdge(track: number, kind: "start" | "pregap" | "index", index = 0) {
+    if (!doc) return;
+    const t = doc.project.tracks[track];
+    const cur = kind === "start" ? t.start : kind === "pregap" ? (t.pregap ?? t.start) : t.indexes[index];
+    const edges = doc.project.clips.flatMap((c) => [c.position, c.position + c.length]).map((s) => Math.round(s / SPF));
+    if (!edges.length) return;
+    const to = edges.reduce((a, b) => (Math.abs(b - cur) < Math.abs(a - cur) ? b : a));
+    if (to === cur) return;
+    doc.edit("Move marker", (p) => {
+      const tr = p.tracks[track];
+      if (kind === "start") tr.start = Math.max(1, to);
+      else if (kind === "pregap") tr.pregap = Math.min(to, tr.start - 1);
+      else tr.indexes[index] = Math.max(tr.start + 1, to);
+    });
   }
 
   export function resetLevel(ids: number[]) {

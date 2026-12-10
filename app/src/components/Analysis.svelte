@@ -102,7 +102,7 @@
       <p class="sum">Sample peak <b class="mono">{fmtDb(peaks.sample_peak_db, 2)} dBFS</b>, true peak <b class="mono" class:hot={peaks.true_peak_db > -1}>{fmtDb(peaks.true_peak_db, 2)} dBTP</b></p>
       <ol>
         {#each peaks.hits as h, i (i)}
-          <li><button class="ghost" onclick={() => app.seek(h.position)}><span class="mono">{msf(Math.floor(h.position / SPF))}{#if h.to - h.from > RATE * 1.5}<small> for {Math.round((h.to - h.from) / RATE)} s</small>{/if}</span><span class="mono">{fmtDb(h.sample_db, 2)} dBFS</span><span class="mono" class:hot={h.true_db > -1}>{fmtDb(h.true_db, 2)} dBTP</span></button></li>
+          <li><button class="ghost" onclick={() => app.seek(h.position)}><span class="mono">{msf(Math.floor(h.position / SPF))}{#if h.to - h.from > RATE * 1.5}<small class="held">for {Math.round((h.to - h.from) / RATE)} s</small>{/if}</span><span class="mono">{fmtDb(h.sample_db, 2)} dBFS</span><span class="mono" class:hot={h.true_db > -1}>{fmtDb(h.true_db, 2)} dBTP</span></button></li>
         {/each}
       </ol>
     {/if}
@@ -133,6 +133,11 @@
 </Dialog>
 
 <style>
+  .held {
+    margin-left: 8px;
+    color: var(--faint);
+    font-family: var(--sans, inherit);
+  }
   .note {
     color: var(--muted);
     margin: 0 0 12px;
@@ -174,7 +179,7 @@
   }
   ol button {
     display: grid;
-    grid-template-columns: 1fr 1fr 1fr;
+    grid-template-columns: 1.5fr 1fr 1fr;
     width: 100%;
     text-align: left;
   }

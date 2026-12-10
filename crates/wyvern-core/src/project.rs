@@ -203,6 +203,8 @@ pub struct ProjectSettings {
     pub pq_notes: String,
     /// Track table columns shown; missing keys fall back to the app's defaults.
     pub columns: std::collections::BTreeMap<String, bool>,
+    /// Track table column keys in display order; columns not listed follow in their usual order.
+    pub column_order: Vec<String>,
 }
 
 impl Default for ProjectSettings {
@@ -220,6 +222,7 @@ impl Default for ProjectSettings {
             upc_on_every_entry: true,
             pq_notes: String::new(),
             columns: Default::default(),
+            column_order: Vec::new(),
         }
     }
 }

@@ -10,6 +10,7 @@
   const track = $derived(doc ? doc.trackAt(frame) : -1);
   const t = $derived(doc && track >= 0 ? doc.project.tracks[track] : null);
   const rel = $derived(t ? frame - t.start : 0);
+  const left = $derived(doc && track >= 0 ? Math.max(0, doc.trackEnd(track) - frame) : 0);
   const index = $derived.by(() => {
     if (!t) return 0;
     if (frame < t.start) return 0;
@@ -71,7 +72,20 @@
     <span class="small">
       <span><em>Track</em> <b class="mono">{track >= 0 ? String(track + 1).padStart(2, "0") : "--"}</b></span>
       <span><em>Index</em> <b class="mono">{String(index).padStart(2, "0")}</b></span>
-      <span><em>In track</em> <b class="mono">{msf(rel)}</b></span>
+      <span
+        role="button"
+        tabindex="-1"
+        class="toggle"
+        title="Switch between time into the track and time left"
+        onclick={(e) => {
+          e.stopPropagation();
+          app.settings.trackRemaining = !app.settings.trackRemaining;
+          app.saveSettings();
+        }}
+        onkeydown={() => {}}
+      >
+        {#if app.settings.trackRemaining}<em>Left in track</em> <b class="mono">−{msf(left)}</b>{:else}<em>In track</em> <b class="mono">{msf(rel)}</b>{/if}
+      </span>
     </span>
   </button>
 
@@ -193,6 +207,13 @@
   }
   .small span:last-child {
     grid-column: 1 / -1;
+  }
+  .toggle {
+    cursor: pointer;
+    border-radius: 3px;
+  }
+  .toggle:hover em {
+    color: var(--muted);
   }
   .small em {
     font-style: normal;

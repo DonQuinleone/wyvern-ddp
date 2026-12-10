@@ -98,6 +98,7 @@
         <label class="check"><input type="checkbox" bind:checked={s.reopen} onchange={save} /> Reopen the projects that were open when Wyvern last closed</label>
       {:else if tab === "import"}
         <p class="note">How file names become track titles. Spacing between tracks is a project setting (File, Project Settings).</p>
+        <label class="check"><input type="checkbox" bind:checked={s.sortOnImport} onchange={save} /> When adding several files, let me put them in order first</label>
         <h4>Titles</h4>
         <label class="check"><input type="checkbox" bind:checked={s.import.titles_from_filenames} onchange={save} /> Use file names as track titles</label>
         <label class="check"><input type="checkbox" bind:checked={s.import.remove_leading_numbers} onchange={save} disabled={!s.import.titles_from_filenames} /> Remove leading track numbers</label>

@@ -15,6 +15,7 @@
   import Inspector from "./components/Inspector.svelte";
   import StatusBar from "./components/StatusBar.svelte";
   import ProjectSettings from "./components/ProjectSettings.svelte";
+  import SortFiles from "./components/SortFiles.svelte";
   import Settings from "./components/Settings.svelte";
   import Shortcuts from "./components/Shortcuts.svelte";
   import WriteDdp from "./components/WriteDdp.svelte";
@@ -41,6 +42,8 @@
     getCurrentWindow().setTitle(title).catch(() => {});
   });
 
+  let sorting = $state<{ paths: string[]; done: (p: string[] | null) => void } | null>(null);
+
   async function addAudio(paths?: string[]) {
     const d = app.doc;
     if (!d) return;
@@ -50,6 +53,13 @@
       paths = picked as string[];
     }
     paths = paths.filter((p) => AUDIO.includes(p.split(".").pop()!.toLowerCase()));
+    if (paths.length > 1 && app.settings.sortOnImport) {
+      const list = paths;
+      const sorted = await new Promise<string[] | null>((done) => (sorting = { paths: list, done }));
+      sorting = null;
+      if (!sorted) return;
+      paths = sorted;
+    }
     if (!paths.length) return;
     try {
       const p = await api.importAudio(d.snapshot, paths, d.importOptions);
@@ -195,14 +205,29 @@
     if (m != null) goTo(m);
   }
 
+  /** Ends the track under the frame there: the next track's pause starts at the frame. */
+  function endTrackAt(f: number) {
+    if (!doc) return;
+    const i = doc.trackAt(f);
+    const next = doc.project.tracks[i + 1];
+    if (i < 0 || f <= doc.project.tracks[i].start) return;
+    if (!next) {
+      doc.edit("Move end", (p) => (p.end = f));
+      return;
+    }
+    if (f >= next.start) return;
+    doc.edit("End track", (p) => (p.tracks[i + 1].pregap = Math.max(f, Math.max(p.tracks[i].start, ...p.tracks[i].indexes) + 1)));
+  }
+
   function selectAll() {
     if (!doc) return;
     doc.selection = { kind: "clips", ids: doc.project.clips.map((c) => c.id) };
   }
 
-  function deleteSelection() {
+  // Delete takes the clips' track markers too; Shift deletes only the clips, Alt also closes the gap.
+  function deleteSelection(e?: KeyboardEvent) {
     if (!doc) return;
-    if (doc.selection.kind === "clips") timeline.deleteClips(doc.selection.ids);
+    if (doc.selection.kind === "clips") timeline.deleteClips(doc.selection.ids, e?.shiftKey ? "clips" : e?.altKey ? "close" : "markers");
     else if (doc.selection.kind === "track") timeline.deleteTrack(doc.selection.index);
   }
 
@@ -280,7 +305,11 @@
       "add-track": () => timeline.addTrackAt(Math.round(doc.playhead / SPF)),
       "add-index": () => timeline.addIndexAt(Math.round(doc.playhead / SPF)),
       slice: commands.slice,
-      delete: deleteSelection,
+      delete: () => deleteSelection(e),
+      mute: () => doc.selection.kind === "clips" && timeline.toggleMute(doc.selection.ids),
+      "track-end": () => endTrackAt(Math.round(doc.playhead / SPF)),
+      "wave-taller": () => (doc.view.amp = Math.min(16, doc.view.amp * 1.5)),
+      "wave-shorter": () => (doc.view.amp = Math.max(0.25, doc.view.amp / 1.5)),
       "nudge-left": () => timeline.nudge(e.shiftKey ? -75 : -1),
       "nudge-right": () => timeline.nudge(e.shiftKey ? 75 : 1),
       deselect: () => (doc.selection = { kind: "none" }),
@@ -424,6 +453,10 @@
     <div class="notice {n.kind}">{n.text}</div>
   {/each}
 </div>
+
+{#if sorting}
+  <SortFiles paths={sorting.paths} ondone={sorting.done} />
+{/if}
 
 {#if app.dialog === "settings"}
   <Settings />
