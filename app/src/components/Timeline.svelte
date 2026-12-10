@@ -546,7 +546,7 @@
     drag = { hit, x0: x, y0: y, s0: sOf(x), moved: false, orig: JSON.stringify(doc.snapshot), alt: e.altKey };
     if (hit.kind === "clip") {
       const ids = doc.selection.kind === "clips" ? doc.selection.ids : [];
-      if (e.shiftKey || e.metaKey) {
+      if ((e.shiftKey || e.metaKey) && hit.part !== "gain") {
         doc.selection = { kind: "clips", ids: ids.includes(hit.clip.id) ? ids.filter((i) => i !== hit.clip.id) : [...ids, hit.clip.id] };
       } else if (!ids.includes(hit.clip.id)) {
         doc.selection = { kind: "clips", ids: [hit.clip.id] };
