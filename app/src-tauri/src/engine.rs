@@ -608,8 +608,17 @@ fn meter_thread(
                 playing,
                 peak,
                 true_peak: tpeak,
-                momentary: lufs(ebu.loudness_momentary()),
-                short_term: lufs(ebu.loudness_shortterm()),
+                // The windowed readings fall to silence when playback stops; the totals stay.
+                momentary: if playing {
+                    lufs(ebu.loudness_momentary())
+                } else {
+                    -200.0
+                },
+                short_term: if playing {
+                    lufs(ebu.loudness_shortterm())
+                } else {
+                    -200.0
+                },
                 integrated: lufs(ebu.loudness_global()),
                 range: ebu.loudness_range().unwrap_or(0.0),
                 max_true_peak: max_tp,
