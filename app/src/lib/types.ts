@@ -46,6 +46,8 @@ export interface Source {
   length: number;
   channel_map: ChannelMap;
   raw_offset: number | null;
+  /** Right channel of a pair of mono files; `path` holds the left. */
+  right?: string | null;
 }
 
 export interface Lane {
@@ -186,6 +188,7 @@ export interface ImportOptions {
   mono: ChannelMap;
   new_lane_per_file: boolean;
   markers_to_tracks: boolean;
+  join_pairs?: boolean;
 }
 
 export interface Meters {

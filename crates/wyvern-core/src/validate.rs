@@ -354,12 +354,15 @@ pub fn project(p: &Project, max_frames: u32) -> Vec<Issue> {
         ));
     }
     for s in &p.sources {
-        if !s.path.exists() && s.converted.as_ref().is_none_or(|c| !c.exists()) {
+        if s.converted.as_ref().is_some_and(|c| c.exists()) {
+            continue;
+        }
+        for f in s.files().filter(|f| !f.exists()) {
             out.push(issue(
                 Error,
                 "missing-file",
                 None,
-                format!("audio file missing: {}", s.path.display()),
+                format!("audio file missing: {}", f.display()),
             ));
         }
     }

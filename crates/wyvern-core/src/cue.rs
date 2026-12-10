@@ -366,7 +366,7 @@ fn raw_source(p: &mut Project, path: &Path, big_endian: bool, cache_dir: &Path) 
         });
     }
     let converted = if big_endian {
-        let dest = convert::cache_path(cache_dir, &path, SAMPLE_RATE)?;
+        let dest = convert::cache_path(cache_dir, &[&path], SAMPLE_RATE)?;
         if !dest.is_file() {
             fs::create_dir_all(cache_dir).at(cache_dir)?;
             swap_to_wav(&path, &dest, frames)?;
@@ -396,6 +396,7 @@ fn raw_source(p: &mut Project, path: &Path, big_endian: bool, cache_dir: &Path) 
         length: frames,
         channel_map: ChannelMap::Both,
         raw_offset: (!big_endian).then_some(0),
+        right: None,
     });
     Ok(id)
 }

@@ -226,6 +226,7 @@ pub fn run() {
             commands::import_audio,
             commands::load_source,
             commands::probe_rates,
+            commands::stereo_pairs,
             commands::set_project_rate,
             commands::check_updates,
             commands::open_release,

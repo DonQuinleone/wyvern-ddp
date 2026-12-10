@@ -252,7 +252,8 @@ fn parse_aiff(path: &Path, f: &mut File, aifc: bool, file_len: u64) -> Result<Pc
     }
 }
 
-/// Seekable reader producing stereo f32 frames from a PCM file.
+/// Seekable reader producing stereo f32 frames from a PCM file, or from a pair of files whose
+/// first channels are left and right.
 pub struct PcmReader {
     path: PathBuf,
     file: BufReader<File>,
@@ -260,6 +261,26 @@ pub struct PcmReader {
     map: ChannelMap,
     buf: Vec<u8>,
     position: Option<u64>,
+    right: Option<Box<(PcmReader, Vec<f32>)>>,
+}
+
+/// Opens two mono files as the left and right channels of one stereo reader.
+pub fn open_pair(left: &Path, right: &Path) -> Result<PcmReader> {
+    let layout =
+        |p: &Path| probe(p)?.ok_or_else(|| bad(p, "only WAV and AIFF files can be paired"));
+    let (l, r) = (layout(left)?, layout(right)?);
+    if l.sample_rate != r.sample_rate {
+        return Err(bad(
+            right,
+            "the left and right files have different sample rates",
+        ));
+    }
+    let mut reader = PcmReader::open(left, l, ChannelMap::Left)?;
+    reader.right = Some(Box::new((
+        PcmReader::open(right, r, ChannelMap::Left)?,
+        Vec::new(),
+    )));
+    Ok(reader)
 }
 
 impl PcmReader {
@@ -272,6 +293,7 @@ impl PcmReader {
             map,
             buf: Vec::new(),
             position: None,
+            right: None,
         })
     }
 
@@ -308,6 +330,19 @@ impl PcmReader {
 
     /// Fills `out` (interleaved stereo) from frame `start`; frames past the end are silent.
     pub fn read(&mut self, start: u64, out: &mut [f32]) -> Result<()> {
+        self.read_own(start, out)?;
+        if let Some(pair) = self.right.as_deref_mut() {
+            let (reader, buf) = pair;
+            buf.resize(out.len(), 0.0);
+            reader.read_own(start, buf)?;
+            for (o, r) in out.chunks_mut(2).zip(buf.chunks(2)) {
+                o[1] = r[0];
+            }
+        }
+        Ok(())
+    }
+
+    fn read_own(&mut self, start: u64, out: &mut [f32]) -> Result<()> {
         let frames = out.len() / 2;
         out.fill(0.0);
         if start >= self.layout.frames {

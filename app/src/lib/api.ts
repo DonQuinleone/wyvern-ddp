@@ -14,6 +14,7 @@ export const api = {
     invoke<Project>("import_audio", { project, paths, options }),
   loadSource: (project: Project, path: string) => invoke<[Project, number]>("load_source", { project, path }),
   probeRates: (paths: string[]) => invoke<(number | null)[]>("probe_rates", { paths }),
+  stereoPairs: (paths: string[]) => invoke<[number, number][]>("stereo_pairs", { paths }),
   setProjectRate: (project: Project, rate: number) => invoke<Project>("set_project_rate", { project, rate }),
   checkUpdates: () => invoke<UpdateCheck>("check_updates"),
   openRelease: (url: string) => invoke<void>("open_release", { url }),

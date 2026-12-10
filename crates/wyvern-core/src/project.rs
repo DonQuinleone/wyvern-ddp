@@ -88,6 +88,16 @@ pub struct Source {
     /// Raw 16-bit stereo data at this byte offset (DDP IMAGE.DAT), instead of a parsed file.
     #[serde(default)]
     pub raw_offset: Option<u64>,
+    /// The right channel of a pair of mono files, whose left channel is `path`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right: Option<PathBuf>,
+}
+
+impl Source {
+    /// The files the source is read from.
+    pub fn files(&self) -> impl Iterator<Item = &PathBuf> {
+        std::iter::once(&self.path).chain(&self.right)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -507,8 +517,10 @@ impl Project {
         }
         let base = path.parent().unwrap_or(Path::new("."));
         for s in &mut p.sources {
-            if s.path.is_relative() {
-                s.path = base.join(&s.path);
+            for f in std::iter::once(&mut s.path).chain(&mut s.right) {
+                if f.is_relative() {
+                    *f = base.join(&*f);
+                }
             }
             // A conversion cache from another machine or a cleared cache is rebuilt on demand.
             if s.converted.as_ref().is_some_and(|c| !c.exists()) {
@@ -530,8 +542,10 @@ impl Project {
         let mut p = self.clone();
         if let Some(base) = path.parent() {
             for s in &mut p.sources {
-                if let Ok(rel) = s.path.strip_prefix(base) {
-                    s.path = rel.to_path_buf();
+                for f in std::iter::once(&mut s.path).chain(&mut s.right) {
+                    if let Ok(rel) = f.strip_prefix(base) {
+                        *f = rel.to_path_buf();
+                    }
                 }
             }
             let albums = std::iter::once(&mut p.album)

@@ -70,9 +70,11 @@
       if (rate == null) return;
       const markers = await useMarkers(paths);
       if (markers == null) return;
+      const pairs = await joinPairs(paths);
+      if (pairs == null) return;
       let project = d.snapshot;
       if (rate !== project.settings.sample_rate) project = await api.setProjectRate(project, rate);
-      const p = await api.importAudio(project, paths, { ...d.importOptions, markers_to_tracks: markers });
+      const p = await api.importAudio(project, paths, { ...d.importOptions, markers_to_tracks: markers, join_pairs: pairs });
       d.replace("Add audio", p);
       timeline?.zoomFit();
       app.notify("ok", `Added ${paths.length} ${paths.length === 1 ? "file" : "files"}.`);
@@ -109,6 +111,24 @@
       settled = a.checked;
     }
     return rate;
+  }
+
+  /** Whether mono files named as left and right channels become stereo clips; null cancels. */
+  async function joinPairs(paths: string[]): Promise<boolean | null> {
+    const pairs = await api.stereoPairs(paths).catch(() => []);
+    if (!pairs.length) return false;
+    const a = await app.choose({
+      title: "Left and right files",
+      message: [
+        `${pairs.length === 1 ? "These mono files look" : `These ${pairs.length} pairs of mono files look`} like the left and right channels of ${pairs.length === 1 ? "a stereo recording" : "stereo recordings"}.`,
+      ],
+      list: pairs.map(([l, r]) => `${fileName(paths[l])} and ${fileName(paths[r])}`),
+      choices: [
+        { id: "separate", label: "Keep them separate" },
+        { id: "join", label: pairs.length === 1 ? "Join them into a stereo clip" : "Join each pair into a stereo clip", primary: true },
+      ],
+    });
+    return a ? a.id === "join" : null;
   }
 
   /** Whether markers inside the files start tracks, following the setting; null cancels. */
