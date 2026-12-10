@@ -84,6 +84,8 @@ pub struct Player {
     /// Loop range in timeline units, kept to convert again when the rate changes.
     loop_range: Mutex<Option<(u64, u64)>>,
     reset_loudness: Arc<AtomicBool>,
+    /// Whether integrated loudness, loudness range and the true-peak maximum restart on play.
+    reset_on_play: AtomicBool,
 }
 
 impl Player {
@@ -136,6 +138,7 @@ impl Player {
             output: Mutex::new(output),
             loop_range: Mutex::new(None),
             reset_loudness,
+            reset_on_play: AtomicBool::new(true),
         }
     }
 
@@ -177,7 +180,9 @@ impl Player {
             t.playing = true;
             t.stop_at = stop_at.map(|s| to_rate(s, rate));
         }
-        self.reset_loudness.store(true, Ordering::Relaxed);
+        if self.reset_on_play.load(Ordering::Relaxed) {
+            self.reset_meters();
+        }
         self.seek(from);
         self.shared.playing.store(true, Ordering::Relaxed);
     }
@@ -205,6 +210,14 @@ impl Player {
         let (s, l) = t.loop_range.map_or((0, 0), |(a, b)| (a, b - a));
         self.shared.loop_start.store(s, Ordering::Relaxed);
         self.shared.loop_len.store(l, Ordering::Relaxed);
+    }
+
+    pub fn reset_meters(&self) {
+        self.reset_loudness.store(true, Ordering::Relaxed);
+    }
+
+    pub fn set_reset_on_play(&self, on: bool) {
+        self.reset_on_play.store(on, Ordering::Relaxed);
     }
 
     pub fn set_volume(&self, gain: f32) {

@@ -298,6 +298,16 @@ pub fn player_set_volume(state: State<AppState>, gain: f32) {
 }
 
 #[tauri::command]
+pub fn player_reset_meters(state: State<AppState>) {
+    state.player.reset_meters();
+}
+
+#[tauri::command]
+pub fn player_set_meter_reset(state: State<AppState>, on_play: bool) {
+    state.player.set_reset_on_play(on_play);
+}
+
+#[tauri::command]
 pub fn player_devices() -> Vec<String> {
     Player::devices()
 }

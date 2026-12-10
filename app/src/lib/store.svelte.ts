@@ -10,6 +10,33 @@ export type MarkerChoice = "ask" | "always" | "never";
 /** Title clean-up and mono handling; the spacing half of ImportOptions lives in ProjectSettings. */
 export type TitleOptions = Pick<ImportOptions, "titles_from_filenames" | "remove_leading_numbers" | "underscores_to_spaces" | "title_case" | "mono">;
 
+export interface MeterSettings {
+  peak: boolean;
+  hold: boolean;
+  /** Momentary, short-term and integrated loudness. */
+  ebu: boolean;
+  lra: boolean;
+  gonio: boolean;
+  correlation: boolean;
+  holdSeconds: number;
+  /** EBU R128 bar scale: +9 or +18 LU around the -23 LUFS target. */
+  ebuScale: 9 | 18;
+  /** Keep integrated loudness running across stops instead of restarting it on play. */
+  keepIntegrated: boolean;
+}
+
+export const defaultMeters = (): MeterSettings => ({
+  peak: true,
+  hold: true,
+  ebu: true,
+  lra: true,
+  gonio: true,
+  correlation: true,
+  holdSeconds: 2,
+  ebuScale: 18,
+  keepIntegrated: false,
+});
+
 export interface Settings {
   theme: Theme;
   import: TitleOptions;
@@ -45,6 +72,7 @@ export interface Settings {
   timeDisplay: "msf" | "clock";
   /** Show the time left in the current track rather than the time into it. */
   trackRemaining: boolean;
+  meters: MeterSettings;
   /** Offer to reorder several files before adding them. */
   sortOnImport: boolean;
   recent: string[];
@@ -145,6 +173,7 @@ export const defaultSettings = (): Settings => ({
   createdBy: "",
   timeDisplay: "msf",
   trackRemaining: false,
+  meters: defaultMeters(),
   sortOnImport: false,
   recent: [],
   keys: Object.fromEntries(KEY_ACTIONS.map((a) => [a.id, a.key])),
@@ -504,6 +533,7 @@ class App {
         import: { ...d.import, ...(saved.import ?? {}) },
         projectDefaults: { ...d.projectDefaults, ...legacyDefaults(saved), ...(saved.projectDefaults ?? {}) },
         keys: { ...d.keys, ...(saved.keys ?? {}) },
+        meters: { ...d.meters, ...(saved.meters ?? {}) },
       };
     }
     await listen<Progress>("progress", (e) => {
@@ -516,6 +546,7 @@ class App {
       if (d && e.payload.playing) d.playhead = e.payload.position;
     });
     api.setVolume(10 ** (this.settings.volumeDb / 20));
+    api.setMeterReset(!this.settings.meters.keepIntegrated);
     if (this.settings.device) api.setDevice(this.settings.device);
     api.setRecent(this.settings.recent).catch(() => {});
     if (this.settings.checkUpdatesAtLaunch)
@@ -546,6 +577,7 @@ class App {
     this.saveSettings();
     api.setVolume(1);
     api.setDevice(null);
+    api.setMeterReset(true);
   }
 
   /** Asks a question with several answers; null when it is dismissed. */

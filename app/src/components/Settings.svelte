@@ -139,6 +139,24 @@
         <label class="check"><input type="checkbox" bind:checked={s.transitionCountPause} onchange={save} /> Count the pause in the times</label>
         <p class="note">Off: both times are measured from index 01. On: the time before is measured from the start of the pause, so the whole pause plays.</p>
         <label class="check"><input type="checkbox" bind:checked={s.followPlayhead} onchange={save} /> Scroll the timeline to follow playback</label>
+        <h4>Meters</h4>
+        <div class="parts">
+          <label class="check"><input type="checkbox" bind:checked={s.meters.peak} onchange={save} /> Peak bars</label>
+          <label class="check"><input type="checkbox" bind:checked={s.meters.hold} onchange={save} disabled={!s.meters.peak} /> Peak hold</label>
+          <label class="check"><input type="checkbox" bind:checked={s.meters.ebu} onchange={save} /> EBU R128 loudness</label>
+          <label class="check"><input type="checkbox" bind:checked={s.meters.lra} onchange={save} /> Loudness range</label>
+          <label class="check"><input type="checkbox" bind:checked={s.meters.gonio} onchange={save} /> Goniometer</label>
+          <label class="check"><input type="checkbox" bind:checked={s.meters.correlation} onchange={save} /> Correlation</label>
+        </div>
+        <label class="row">Peak hold time <span class="pair"><input type="number" min="0.5" max="30" step="0.5" bind:value={s.meters.holdSeconds} onchange={save} disabled={!s.meters.peak || !s.meters.hold} /> s</span></label>
+        <label class="row">EBU R128 scale
+          <select bind:value={s.meters.ebuScale} onchange={save} disabled={!s.meters.ebu}>
+            <option value={9}>EBU +9 (-41 to -14 LUFS)</option>
+            <option value={18}>EBU +18 (-59 to -5 LUFS)</option>
+          </select>
+        </label>
+        <label class="check"><input type="checkbox" bind:checked={s.meters.keepIntegrated} onchange={() => { api.setMeterReset(!s.meters.keepIntegrated); save(); }} /> Keep integrated loudness running across stops</label>
+        <p class="note">Off: integrated loudness, loudness range and the true-peak maximum start again each time playback starts. Either way, Reset meters starts them again.</p>
         <h4>Cycle</h4>
         <label class="check"><input type="checkbox" bind:checked={s.autoCycle} onchange={save} /> With no range set on the ruler, cycle around the playhead</label>
         <label class="row">Range <span class="pair">
@@ -207,6 +225,11 @@
   .key.capturing {
     border-color: var(--accent);
     color: var(--accent);
+  }
+  .parts {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px 16px;
   }
   .path {
     color: var(--text);

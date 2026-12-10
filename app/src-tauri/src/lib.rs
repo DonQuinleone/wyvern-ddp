@@ -243,6 +243,8 @@ pub fn run() {
             commands::player_seek,
             commands::player_set_loop,
             commands::player_set_volume,
+            commands::player_reset_meters,
+            commands::player_set_meter_reset,
             commands::player_devices,
             commands::player_set_device,
             commands::player_status,
