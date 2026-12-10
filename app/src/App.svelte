@@ -19,6 +19,7 @@
   import SortFiles from "./components/SortFiles.svelte";
   import Settings from "./components/Settings.svelte";
   import Shortcuts from "./components/Shortcuts.svelte";
+  import Manual from "./components/Manual.svelte";
   import WriteDdp from "./components/WriteDdp.svelte";
   import VerifyReport from "./components/VerifyReport.svelte";
   import Analysis from "./components/Analysis.svelte";
@@ -364,6 +365,7 @@
       app.saveSettings();
     },
     shortcuts: () => (app.dialog = "shortcuts"),
+    manual: () => (app.dialog = "manual"),
     "check-updates": () => (app.dialog = "updates"),
     "recent-clear": () => {
       app.settings.recent = [];
@@ -561,6 +563,8 @@
   <ProjectSettings />
 {:else if app.dialog === "shortcuts"}
   <Shortcuts />
+{:else if app.dialog === "manual"}
+  <Manual />
 {:else if app.dialog === "updates"}
   <Updates />
 {:else if app.dialog === "ddp"}

@@ -191,6 +191,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<(Menu<Wry>, Submenu<Wry>)> {
         "Help",
         true,
         &[
+            &item(app, "manual", "Wyvern DDP Manual", None)?,
             &item(app, "shortcuts", "Keyboard Shortcuts", Some("CmdOrCtrl+/"))?,
             &sep()?,
             &item(app, "check-updates", "Check for Updates…", None)?,
