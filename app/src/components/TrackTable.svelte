@@ -244,8 +244,8 @@
       items.push({ label: `Copy ${col} to the tracks below`, action: () => copyDown(i, col as TextKey) });
     }
     items.push(
-      { label: "Shift CD-Text up", disabled: rows.some((r) => r === 0), action: () => d.shiftText(rows, -1, TEXT) },
-      { label: "Shift CD-Text down", disabled: rows.some((r) => r === d.project.tracks.length - 1), action: () => d.shiftText(rows, 1, TEXT) },
+      { label: "Shift CD-Text and ISRC up", disabled: rows.some((r) => r === 0), action: () => d.shiftText(rows, -1, TEXT) },
+      { label: "Shift CD-Text and ISRC down", disabled: rows.some((r) => r === d.project.tracks.length - 1), action: () => d.shiftText(rows, 1, TEXT) },
       { sep: true },
       { label: "Add index at playhead", action: () => onaddindex(Math.round(d.playhead / SPF)) },
       { label: "Copy permitted", action: () => d.edit("Copy flag", (p) => rows.forEach((r) => (p.tracks[r].copy_permitted = !t.copy_permitted))) },

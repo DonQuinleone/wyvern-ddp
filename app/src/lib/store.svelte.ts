@@ -427,17 +427,19 @@ export class Doc {
     });
   }
 
-  /** Moves CD-Text fields of the selected rows by one track. */
+  /** Moves the CD-Text fields and ISRC of the selected rows by one track. */
   shiftText(rows: number[], by: -1 | 1, keys: TextKey[]) {
     const t = this.project.tracks;
     const sorted = [...rows].sort((a, b) => (by > 0 ? b - a : a - b));
     if (sorted.some((r) => r + by < 0 || r + by >= t.length)) return;
-    this.edit("Shift CD-Text", (p) => {
+    this.edit("Shift CD-Text and ISRC", (p) => {
       for (const r of sorted) {
         for (const k of keys) {
           p.tracks[r + by].text[k] = p.tracks[r].text[k];
           p.tracks[r].text[k] = "";
         }
+        p.tracks[r + by].isrc = p.tracks[r].isrc;
+        p.tracks[r].isrc = "";
       }
     });
     this.rows = rows.map((r) => r + by);
