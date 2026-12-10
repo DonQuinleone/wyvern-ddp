@@ -3,7 +3,8 @@
   import { open } from "@tauri-apps/plugin-dialog";
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
   import { api } from "../lib/api";
-  import { app, keepDisc } from "../lib/store.svelte";
+  import { app } from "../lib/store.svelte";
+  import { deleteTracks, startsDisc } from "../lib/tracks";
   import { msf, SPF, RATE } from "../lib/time";
   import { trackColor } from "../lib/colors";
   import type { Clip } from "../lib/types";
@@ -757,7 +758,7 @@
         { label: "Join with the previous CD", disabled: k === 0, action: () => d.joinDisc(k) },
         { label: "Join with the next CD", disabled: k + 1 >= d.discCount, action: () => d.joinDisc(k + 1) },
         { sep: true },
-        { label: "Delete track marker", action: () => deleteTrack(i) },
+        { label: "Delete track marker", disabled: d.isDiscFirst(i), action: () => deleteTrack(i) },
       ];
     } else if (h.kind === "index") {
       items = [
@@ -821,12 +822,11 @@
 
   export function deleteTrack(i: number) {
     if (!doc) return;
-    doc.edit("Delete track", (p) => {
-      keepDisc(p, i);
-      const [gone] = p.tracks.splice(i, 1);
-      if (i > 0) p.tracks[i - 1].indexes.push(gone.start, ...gone.indexes);
-      if (i === 0 && p.tracks[0]) p.tracks[0].pregap = 0;
-    });
+    if (doc.isDiscFirst(i)) {
+      app.notify("info", "The first track of a CD cannot be deleted.");
+      return;
+    }
+    doc.edit("Delete track", (p) => deleteTracks(p, [i]));
     doc.selection = { kind: "none" };
   }
 
@@ -839,7 +839,7 @@
           const f0 = Math.floor(g.position / SPF) - 75;
           const f1 = Math.ceil((g.position + g.length) / SPF);
           const inside = (f: number) => f >= f0 && f < f1;
-          const kept = p.tracks.filter((t, i) => i === 0 || !inside(t.start));
+          const kept = p.tracks.filter((t, i) => startsDisc(p, i) || !inside(t.start));
           if (kept.length) p.tracks = kept;
           for (const t of p.tracks) t.indexes = t.indexes.filter((x) => !inside(x));
         }
@@ -856,7 +856,7 @@
           const f1 = Math.round(to / SPF);
           const by = f1 - f0;
           const inside = (f: number) => f >= f0 && f < f1;
-          const kept = p.tracks.filter((t, i) => i === 0 || !inside(t.start));
+          const kept = p.tracks.filter((t, i) => startsDisc(p, i) || !inside(t.start));
           if (kept.length) p.tracks = kept;
           for (const t of p.tracks) t.indexes = t.indexes.filter((x) => !inside(x));
           for (const c of p.clips) if (c.lane === g.lane && c.position >= to) c.position -= by * SPF;

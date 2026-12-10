@@ -206,13 +206,6 @@ export function discAlbum(p: Project, k: number): Album {
   return k === 0 ? p.album : (p.tracks[discFirsts(p)[k]]?.new_disc ?? p.album);
 }
 
-/** Keeps a CD when the track that starts it is deleted, by passing its data to the next track. */
-export function keepDisc(p: Project, deleted: number) {
-  const gone = p.tracks[deleted];
-  const next = p.tracks[deleted + 1];
-  if (gone?.new_disc && next && !next.new_disc) next.new_disc = gone.new_disc;
-}
-
 export class Doc {
   project = $state<Project>(emptyProject());
   path = $state<string | null>(null);

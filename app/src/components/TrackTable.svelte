@@ -1,6 +1,7 @@
 <script lang="ts">
   import { api } from "../lib/api";
-  import { app, discAlbum, keepDisc } from "../lib/store.svelte";
+  import { app, discAlbum } from "../lib/store.svelte";
+  import { deleteTracks } from "../lib/tracks";
   import { msf, parseMsf, SPF } from "../lib/time";
   import { trackColor } from "../lib/colors";
   import type { TextKey } from "../lib/types";
@@ -257,14 +258,10 @@
       { sep: true },
       {
         label: rows.length > 1 ? `Delete ${rows.length} track markers` : "Delete track marker",
+        disabled: rows.some((r) => d.isDiscFirst(r)),
         action: () =>
           d.edit("Delete track", (p) => {
-            for (const r of [...rows].sort((a, b) => b - a)) {
-              keepDisc(p, r);
-              const [gone] = p.tracks.splice(r, 1);
-              if (r > 0) p.tracks[r - 1].indexes.push(gone.start, ...gone.indexes);
-            }
-            if (p.tracks[0]) p.tracks[0].pregap = 0;
+            deleteTracks(p, rows);
             d.rows = [];
           }),
       },
