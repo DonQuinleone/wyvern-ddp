@@ -5,7 +5,13 @@
   import Dialog from "./Dialog.svelte";
   import Icon from "./Icon.svelte";
 
-  let { title, result, dir, onclose }: { title: string; result: Verification; dir: string; onclose: () => void } = $props();
+  let {
+    title,
+    result,
+    dir,
+    onclose,
+    onopen,
+  }: { title: string; result: Verification; dir: string; onclose: () => void; onopen?: () => void } = $props();
   const p = $derived(result.project);
   const errors = $derived(result.findings.filter((f) => f.level === "error").length);
   const warnings = $derived(result.findings.filter((f) => f.level === "warning").length);
@@ -47,7 +53,12 @@
   {/if}
   {#snippet footer()}
     <button onclick={() => revealItemInDir(dir)}>Show in Finder</button>
-    <button class="primary" onclick={onclose}>Done</button>
+    {#if onopen}
+      <button class="ghost" onclick={onclose}>Cancel</button>
+      <button class="primary" onclick={onopen}>Open anyway</button>
+    {:else}
+      <button class="primary" onclick={onclose}>Done</button>
+    {/if}
   {/snippet}
 </Dialog>
 
