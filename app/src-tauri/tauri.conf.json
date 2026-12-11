@@ -33,7 +33,6 @@
     "targets": "all",
     "category": "Music",
     "copyright": "Copyright (c) 2026 DonQuinleone. MIT licence.",
-    "licenseFile": "../../LICENSE",
     "resources": {
       "../../LICENSE": "licenses/LICENSE",
       "../../licenses/THIRD-PARTY-NOTICES.md": "licenses/THIRD-PARTY-NOTICES.md",
