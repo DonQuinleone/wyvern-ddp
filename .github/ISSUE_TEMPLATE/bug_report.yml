@@ -1,0 +1,41 @@
+name: Bug report
+description: Something in Wyvern DDP doesn't work as it should.
+labels: ["type/bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open a new project
+        2. Add two WAV files
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Wyvern DDP version
+      description: Shown in the About box.
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options: [macOS, Windows, Linux]
+    validations:
+      required: true
+  - type: textarea
+    id: files
+    attributes:
+      label: Files and logs
+      description: If a DDP image, project or audio file shows the problem, attach it or say how to get it. For a validation or verification message, paste its text.
