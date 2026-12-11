@@ -1,0 +1,40 @@
+[
+  {
+    "text": "Introduction",
+    "items": [
+      "introduction",
+      "installation",
+      "getting-started"
+    ]
+  },
+  {
+    "text": "Using the editor",
+    "items": [
+      "window",
+      "tracks",
+      "indexes-and-pauses",
+      "fades",
+      "editing",
+      "cd-text",
+      "multi-cd",
+      "sample-rates",
+      "analysis"
+    ]
+  },
+  {
+    "text": "Output",
+    "items": [
+      "ddp",
+      "exports"
+    ]
+  },
+  {
+    "text": "Reference",
+    "items": [
+      "settings",
+      "shortcuts",
+      "troubleshooting",
+      "cli"
+    ]
+  }
+]

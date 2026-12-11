@@ -1,39 +1,52 @@
 <script lang="ts">
   import { marked } from "marked";
-  import manual from "../../../docs/manual.md?raw";
+  import { openUrl } from "@tauri-apps/plugin-opener";
+  import groups from "../../../docs/guide/order.json";
   import { app } from "../lib/store.svelte";
   import Dialog from "./Dialog.svelte";
 
-  // The manual ships with the app, so it is trusted content.
-  const tokens = marked.lexer(manual);
-  const sections = tokens.filter((t) => t.type === "heading" && t.depth === 2).map((t) => (t as { text: string }).text);
-  const html = marked.parser(tokens);
+  // The guide pages of the documentation site ship with the app, so they are trusted content.
+  const files = import.meta.glob<string>("../../../docs/guide/*.md", { query: "?raw", import: "default", eager: true });
+  const pages = groups
+    .flatMap((g) => g.items)
+    .filter((page) => page !== "installation")
+    .map((page) => {
+      const md = files[`../../../docs/guide/${page}.md`];
+      return { page, title: md.match(/^# (.+)$/m)![1], html: marked.parse(md, { async: false }) };
+    });
   let body: HTMLDivElement;
-
-  function go(i: number) {
-    body.querySelectorAll("h2")[i]?.scrollIntoView({ block: "start" });
-  }
 
   const slug = (t: string) => t.toLowerCase().trim().replace(/[^\w\s-]/g, "").replace(/\s+/g, "-");
 
-  // The manual's own contents links point at heading slugs, which marked does not emit as ids.
+  function go(page: string, anchor = "") {
+    const section = body.querySelector(`section[data-page="${page}"]`);
+    if (!section) return void openUrl(`https://donquinleone.github.io/wyvern-ddp/guide/${page}${anchor && "#" + anchor}`);
+    const target = anchor ? [...(section?.querySelectorAll("h2, h3") ?? [])].find((el) => slug(el.textContent ?? "") === anchor) : section;
+    (target ?? section)?.scrollIntoView({ block: "start" });
+  }
+
+  // Links between guide pages are relative (./tracks#anchor); marked emits no heading ids, so match by slug.
   function follow(e: MouseEvent) {
     const a = (e.target as HTMLElement).closest("a");
     const href = a?.getAttribute("href");
-    if (!href?.startsWith("#")) return;
+    if (!href) return;
     e.preventDefault();
-    const h = [...body.querySelectorAll("h2, h3")].find((el) => slug(el.textContent ?? "") === href.slice(1));
-    h?.scrollIntoView({ block: "start" });
+    if (/^https?:/.test(href)) return void openUrl(href);
+    const [path, anchor = ""] = href.split("#");
+    const page = path.replace(/^\.\//, "") || a!.closest("section")?.getAttribute("data-page") || "";
+    go(page, anchor);
   }
 </script>
 
 <Dialog title="Wyvern DDP manual" width={980} onclose={() => (app.dialog = null)}>
   <div class="manual">
     <nav>
-      {#each sections as s, i (s)}<button class="ghost" onclick={() => go(i)}>{s}</button>{/each}
+      {#each pages as p (p.page)}<button class="ghost" onclick={() => go(p.page)}>{p.title}</button>{/each}
     </nav>
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-    <div class="body" bind:this={body} onclick={follow}>{@html html}</div>
+    <div class="body" bind:this={body} onclick={follow}>
+      {#each pages as p (p.page)}<section data-page={p.page}>{@html p.html}</section>{/each}
+    </div>
   </div>
 </Dialog>
 
@@ -69,18 +82,19 @@
     max-width: 72ch;
   }
   .body :global(h1) {
-    display: none;
-  }
-  .body :global(h2) {
     font-size: 17px;
-    margin: 22px 0 8px;
+    margin: 28px 0 8px;
   }
-  .body :global(h2:first-of-type) {
+  .body section:first-child :global(h1) {
     margin-top: 0;
   }
-  .body :global(h3) {
+  .body :global(h2) {
     font-size: 14px;
-    margin: 16px 0 6px;
+    margin: 18px 0 6px;
+  }
+  .body :global(h3) {
+    font-size: 13px;
+    margin: 14px 0 6px;
   }
   .body :global(p),
   .body :global(li) {
