@@ -1,0 +1,19 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "timezone": "Europe/London",
+  "schedule": ["before 6am on monday"],
+  "labels": ["type/dependencies"],
+  "lockFileMaintenance": { "enabled": true },
+  "packageRules": [
+    { "matchManagers": ["cargo"], "groupName": "Rust crates" },
+    { "matchManagers": ["npm"], "matchFileNames": ["app/**"], "groupName": "app packages" },
+    { "matchManagers": ["npm"], "matchFileNames": ["docs/**"], "groupName": "docs packages" },
+    { "matchManagers": ["github-actions"], "groupName": "GitHub Actions" },
+    {
+      "description": "svelte-check does not support TypeScript 7 yet",
+      "matchPackageNames": ["typescript"],
+      "allowedVersions": "<7"
+    }
+  ]
+}
