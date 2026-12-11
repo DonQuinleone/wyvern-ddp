@@ -12,7 +12,7 @@
     .filter((page) => page !== "installation")
     .map((page) => {
       const md = files[`../../../docs/guide/${page}.md`];
-      return { page, title: md.match(/^# (.+)$/m)![1], html: marked.parse(md, { async: false }) };
+      return { page, title: md.match(/^# (.+)$/m)![1], html: marked.parse(md.replace(/^<Shot [^>]*\/>\n*/gm, ""), { async: false }) };
     });
   let body: HTMLDivElement;
 

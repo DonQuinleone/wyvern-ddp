@@ -14,8 +14,8 @@
 [Documentation](https://donquinleone.github.io/wyvern-ddp/) · [Download](https://github.com/DonQuinleone/wyvern-ddp/releases) · [Report a bug](https://github.com/DonQuinleone/wyvern-ddp/issues/new/choose)
 
 <picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/editor-light.jpg">
-  <img src="docs/screenshots/editor-dark.jpg" alt="The Wyvern DDP editor with a five-track album: timeline, track table, meters and inspector">
+  <source media="(prefers-color-scheme: light)" srcset="docs/public/screenshots/editor-light.webp">
+  <img src="docs/public/screenshots/editor-dark.webp" alt="The Wyvern DDP editor with a five-track album: timeline, track table, meters and inspector">
 </picture>
 
 </div>

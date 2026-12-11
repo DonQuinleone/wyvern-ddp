@@ -2,31 +2,32 @@
 
 ## Pauses
 
-A pause is the silence or audio before a track's start, shown on players as index 00. Wyvern DDP calls it a pause in the interface and a pregap in validation messages and the PQ data.
+A pause is the silence or audio before a track's start, shown on players as index 00 (validation messages and PQ data call it a pregap).
 
-- The pause runs from the dashed marker to the track's flag. Drag the dashed marker, type a time in the Pause column, or use the inspector.
-- In the inspector, None removes the pause and 2 s sets a two-second pause.
-- Track 1's pause is the gap from 00:00:00 to its start. It must be at least 2 seconds.
-- A pause may contain audio. That is how a track begins before its index 01, as in a continuous mix.
-- The right-click menu on a track marker has Add 2-second pause and Remove pause.
+<Shot name="inspector" alt="The track inspector with CD-Text fields and the pause before the track" />
+
+- **Set:** drag the dashed marker before the track's flag, type a time in the **Pause** column, or use the inspector (**None** removes it, **2 s** sets two seconds). The marker's context menu has **Add 2-second pause** and **Remove pause**.
+- Track 1's pause is the gap from 00:00:00 to its start, at least 2 seconds.
+- A pause may contain audio, so a track can begin before its index 01, as in a continuous mix.
 
 ## Indexes
 
-Indexes divide a track into parts that players with index search can reach.
+Indexes divide a track into parts reachable with index search. They are numbered from 02; index 01 is the track start.
 
-- Press I to add an index at the playhead, or use Add index here on the timeline menu or Add index at playhead in the table.
-- Indexes are numbered from 02. Index 01 is the track start.
-- Edit an index time in the table, or drag its marker on the timeline.
-- Indexes must be in order and must lie inside the track.
-- Delete an index with the x button in the table or the context menu on the marker.
+- **Add:** press I at the playhead, or use **Add index here** on the timeline menu or **Add index at playhead** in the table.
+- **Move:** edit the time in the table or drag the marker. Indexes must be in order and inside the track.
+- **Delete:** use the **x** button in the table or the marker's context menu.
 
 ## Hidden track before track 1
 
-Audio placed in track 1's pause, before its index 01, is a hidden track. Players start at index 01, so a listener only hears it by rewinding from the start of track 1.
+Audio in track 1's pause, before its index 01, is a hidden track. Players start at index 01, so listeners reach it only by rewinding from track 1.
 
-To make one, move track 1's start to where the main programme begins and leave the first 2 seconds of the disc silent. Then select track 1 and turn on Hidden audio before track 1 in the inspector.
+1. Move track 1's start to where the main programme begins, leaving the disc's first 2 seconds silent.
+2. Select track 1 and turn on **Hidden audio before track 1** in the inspector.
 
-- With it on, the check reports the hidden audio as a note.
-- With it off, audio before track 1 raises a warning, so you do not leave it there by accident.
-- With it on but no audio before index 01, you get a warning.
-- Audio inside the first two seconds of the disc raises a separate warning, because most players and drives cannot read it.
+| State | Check result |
+| --- | --- |
+| On, with audio before index 01 | Note |
+| Off, with audio before index 01 | Warning |
+| On, with no audio before index 01 | Warning |
+| Audio in the first two seconds of the disc | Warning: most players and drives cannot read it |

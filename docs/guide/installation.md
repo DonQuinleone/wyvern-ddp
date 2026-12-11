@@ -1,6 +1,6 @@
 # Installation
 
-Download the latest build for your system from the [releases page](https://github.com/DonQuinleone/wyvern-ddp/releases).
+Download the latest build from the [releases page](https://github.com/DonQuinleone/wyvern-ddp/releases).
 
 | System | Download | Requires |
 | --- | --- | --- |
@@ -8,20 +8,8 @@ Download the latest build for your system from the [releases page](https://githu
 | Windows | `Wyvern.DDP_<version>_x64-setup.exe` or `.msi` | Windows 10 or 11, x64 |
 | Linux | `.AppImage`, `.deb` or `.rpm` | x86_64 with WebKitGTK 4.1 |
 
-## macOS
+- **macOS:** open the `.dmg` and drag Wyvern DDP to Applications. Builds are not yet signed with an Apple Developer ID, so the first launch is refused. Open **System Settings > Privacy & Security** and choose **Open Anyway** next to the message about Wyvern DDP. You do this once.
+- **Windows:** run the `-setup.exe`, or the `.msi` if you deploy with Group Policy. If SmartScreen warns, choose **More info**, then **Run anyway**.
+- **Linux:** make the `.AppImage` executable and run it, or install the `.deb` (Debian, Ubuntu) or `.rpm` (Fedora, openSUSE).
 
-Open the `.dmg` and drag Wyvern DDP to Applications.
-
-Builds are not yet signed with an Apple Developer ID, so macOS refuses the first launch. Open System Settings, Privacy & Security, and choose Open Anyway next to the message about Wyvern DDP. You only need to do this once.
-
-## Windows
-
-Run the `-setup.exe` installer, or the `.msi` if you deploy software with Group Policy. If SmartScreen warns that the app is unrecognised, choose More info, then Run anyway.
-
-## Linux
-
-Make the `.AppImage` executable and run it, or install the `.deb` (Debian, Ubuntu) or `.rpm` (Fedora, openSUSE) with your package manager.
-
-## Build from source
-
-You need Rust, Node 26 or later and pnpm. See [CONTRIBUTING.md](https://github.com/DonQuinleone/wyvern-ddp/blob/master/CONTRIBUTING.md) for the steps.
+To build from source you need Rust, Node 26 or later and pnpm. See [CONTRIBUTING.md](https://github.com/DonQuinleone/wyvern-ddp/blob/master/CONTRIBUTING.md).

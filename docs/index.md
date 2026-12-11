@@ -32,5 +32,5 @@ features:
 ---
 
 <div class="screenshot">
-  <img src="./screenshots/editor-dark.jpg" alt="The Wyvern DDP editor with a five-track album, its timeline, track table, meters and inspector">
+  <Shot name="editor" wide alt="The Wyvern DDP editor with a five-track album, its timeline, track table, meters and inspector" />
 </div>

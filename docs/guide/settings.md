@@ -1,37 +1,35 @@
 # App settings and project settings
 
-Wyvern DDP keeps two kinds of settings apart.
-
-- App settings belong to you and apply to every project. Open them from Wyvern DDP, Settings (Cmd comma), or the gear button.
-- Project settings are saved inside the project file. Open them from File, Project Settings (Cmd Alt comma). Changes can be undone.
+App settings belong to you and apply to every project: open them with **Wyvern DDP > Settings** (Cmd comma) or the gear button. Project settings are saved in the project file and can be undone: open them with **File > Project Settings** (Cmd Alt comma).
 
 ## App settings
 
 | Tab | Contents |
 | --- | --- |
-| General | Appearance (dark, light, or match the system), time display (CD time or clock time), show the time left on the CD, show the time left in the track, snap to CD frames, snap to edges, ripple, reopen projects at launch, check for updates at launch |
-| Adding audio | Ask for file order on import, file names as titles, remove leading numbers, underscores to spaces, capitalise each word, markers in WAV and AIFF files, mono files |
-| Playback | Output device, sample rate, buffer size, transition preview before and after seconds and whether to count the pause, follow playback, return to where playback started when stopping, meters, cycle around the playhead and its seconds before and after |
-| DDP and PQ sheet | Verify after writing, PQ sheet after writing, ZIP after writing, start playback after writing, prepared by, logo and logo height |
-| Shortcuts | Single-key shortcuts. Click one, then press the new key. |
-| New projects | The project settings that new projects start with, including the CD-Text language and character set |
+| **General** | Appearance, time display, time left on the CD and in the track, snap to CD frames and edges, ripple, reopen projects, check for updates |
+| **Adding audio** | File order prompt, file names as titles (clean-up options), markers in WAV and AIFF files, mono files |
+| **Playback** | Output device, sample rate, buffer size, transition preview, follow, return on stop, meters, cycle around the playhead |
+| **DDP and PQ sheet** | Verify, PQ sheet, ZIP and playback after writing; prepared by; logo |
+| **Shortcuts** | Single-key shortcuts: click one, then press the new key |
+| **New projects** | The project settings new projects start with, including CD-Text language and character set |
 
-The Playback tab's output settings work like this:
+<Shot name="settings" alt="App settings, General tab" />
 
-- Sample rate is the project rate when the device can play it, or the device's own rate.
-- Buffer size is the device's default, or from 64 to 4096 frames. Smaller buffers respond sooner but may crackle. A size the device refuses falls back to its default.
+**Playback** buffer size is the device default or 64 to 4096 frames; smaller responds sooner but may crackle, and a size the device refuses falls back to its default. Sample rate is explained in [Sample rates](./sample-rates).
 
-Reset to defaults puts every app setting back after asking.
+**Reset to defaults** restores every app setting, after asking.
 
-Wyvern DDP checks for updates only if you turn it on or choose Help, Check for Updates. Only the app version is sent.
+Updates are checked only if you turn that on or choose **Help > Check for Updates**. Only the app version is sent.
 
 ## Project settings
 
 | Tab | Contents |
 | --- | --- |
-| Disc | Sample rate, maximum disc length |
-| Adding audio | Pause between tracks, markers before and after audio, disc end spacing, one lane per file |
-| DDP and PQ sheet | Checksum file name, UPC/EAN on every PQ entry, dither for the 16-bit DDP render, PQ sheet notes, PQ sheet file name |
-| Track table | Columns shown and their order |
+| **Disc** | Sample rate, maximum disc length |
+| **Adding audio** | Pause between tracks, markers before and after audio, disc end spacing, one lane per file. See [Getting started](./getting-started#adding-files). |
+| **DDP and PQ sheet** | Checksum file name, UPC/EAN on every PQ entry, dither for the 16-bit DDP render, PQ sheet notes, PQ sheet file name |
+| **Track table** | Columns shown and their order |
 
-Use app defaults replaces the project's settings with those from Settings, New projects. Make these the defaults copies the project's settings into them.
+<Shot name="project-settings" alt="Project settings, Disc tab" />
+
+**Use app defaults** replaces the project's settings with those in **New projects**. **Make these the defaults** copies them the other way.

@@ -36,3 +36,21 @@
   border: 1px solid var(--vp-c-divider);
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.35);
 }
+
+.shot {
+  margin: 20px 0;
+}
+.shot img {
+  display: block;
+  margin: 0 auto;
+  max-width: 100%;
+  border-radius: 10px;
+  border: 1px solid var(--vp-c-divider);
+}
+.shot:not(.wide) img {
+  max-width: min(100%, 560px);
+}
+.dark .shot .light-only,
+html:not(.dark) .shot .dark-only {
+  display: none;
+}

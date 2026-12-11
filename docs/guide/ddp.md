@@ -1,23 +1,14 @@
 # Writing and verifying a DDP image
 
-## Before you write
+## Write an image
 
-The status bar must show no errors. Warnings do not block the write, but read them. The Write DDP Image dialog lists errors and warnings again and keeps the button disabled while an error remains.
+The status bar must show no errors; the dialog lists them and stays disabled while one remains. Warnings do not block the write.
 
-## Writing
+<Shot name="write-ddp" alt="The Write DDP image dialog with folder name, location and options" />
 
-Choose File, Write DDP Image (Cmd Shift D), or press Write DDP on the toolbar.
-
-1. Set the folder name. The default is the album title with "DDP" after it.
-2. Choose where to save it.
-3. Choose which options to use.
-4. Press Write DDP image.
-
-If the folder already holds files, Wyvern DDP asks before replacing them.
-
-The folder holds `DDPID`, `DDPMS`, `PQDESCR`, `IMAGE.DAT`, `CDTEXT.BIN` (when CD-Text is present) and a checksum file. The default checksum file is `CHECKSUM.MD5`. Change its name in File, Project Settings, DDP and PQ sheet. The image starts at 00:00:00 and uses 16-bit little-endian stereo PCM in 2352-byte sectors.
-
-The options are:
+1. Choose **File > Write DDP Image** (Cmd Shift D), or press **Write DDP** on the toolbar.
+2. Set the folder name (default: the album title followed by "DDP") and where to save it. If the folder holds files, you are asked before they are replaced.
+3. Choose the options below, then press **Write DDP image**.
 
 | Option | Effect |
 | --- | --- |
@@ -25,23 +16,18 @@ The options are:
 | Pack it into a ZIP file for upload | Writes "name.zip" next to the folder |
 | Read it back and verify the checksums | Opens a report after writing |
 
-If Settings, DDP and PQ sheet, "Start playback from the start of the disc when the image is written" is on, playback starts from the start of the first CD written once the image is on disk.
+Defaults for these, and for starting playback from the start of the disc after writing, are in **Wyvern DDP > Settings > DDP and PQ sheet**.
 
-A multi-CD project writes one folder per CD, each with its own PQ sheet and ZIP if you chose them.
+The folder holds `DDPID`, `DDPMS`, `PQDESCR`, `IMAGE.DAT`, `CDTEXT.BIN` (when CD-Text is present) and a checksum file, `CHECKSUM.MD5` by default (rename it in **File > Project Settings > DDP and PQ sheet**). The image starts at 00:00:00 and uses 16-bit little-endian stereo PCM in 2352-byte sectors. A multi-CD project writes one folder per CD, each with its own PQ sheet and ZIP.
 
 ## PQ sheet
 
-The PQ sheet is a printable A4 PDF for the plant. It lists every track and index with times, ISRCs and the UPC/EAN. It carries the notes from Project Settings and a "prepared by" line and logo from Settings, DDP and PQ sheet (the logo height is in millimetres). You can also save one on its own with File, Export PQ Sheet. The file name comes from File, Project Settings, DDP and PQ sheet, PQ sheet file name. The default is "{folder} PQ sheet". {folder} is the name of the DDP folder, and {album} and {project} also work. Characters that file names cannot hold become dashes.
+A printable A4 PDF for the plant, listing every track and index with times, ISRCs and the UPC/EAN, plus the project's PQ sheet notes and a "prepared by" line and logo from **Wyvern DDP > Settings > DDP and PQ sheet** (logo height in millimetres). **File > Export PQ Sheet** saves one on its own.
 
-## Verifying
+The file name comes from **File > Project Settings > DDP and PQ sheet > PQ sheet file name** (default "{folder} PQ sheet"). `{folder}` is the DDP folder's name; `{album}` and `{project}` also work. Characters a file name cannot hold become dashes.
 
-File, Verify DDP Image checks any DDP folder, not only ones you wrote. The report lists:
+## Verify an image
 
-- the DDP version and media type
-- the length of `IMAGE.DAT` against the map in `DDPMS`
-- the UPC/EAN and ISRC codes
-- the PQ timing rules
-- the CD-Text pack checksums
-- every MD5 checksum
+**File > Verify DDP Image** checks any DDP folder, not only ones you wrote. The report covers the DDP version and media type, `IMAGE.DAT` length against the map in `DDPMS`, UPC/EAN and ISRC codes, PQ timing rules, CD-Text pack checksums and every MD5 checksum, and lists the tracks as read back (start, pause, indexes, ISRC, title, performer). With no errors it reads "The image is valid and every checksum matches". **Show in Finder** opens the folder. For error messages, see [Verification messages](./troubleshooting#verification-messages).
 
-It also shows the tracks as read back from the image, with start, pause, indexes, ISRC, title and performer. The verdict reads "The image is valid and every checksum matches" when there are no errors. Show in Finder opens the folder.
+<Shot name="ddp-report" only="dark" alt="The report after writing: every check passed and the image read back" />
