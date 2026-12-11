@@ -2,12 +2,8 @@
 node_modules/
 /app/dist
 /app/src-tauri/gen/schemas
+/docs/.vitepress/cache
+/docs/.vitepress/dist
+/research/
+/.claude/
 .DS_Store
-/research/screenshots/
-/research/hofa-exports/
-/research/hofa-exports.*
-/research/hofa-projects/
-/research/test-audio/
-/research/tools/
-/research/wyvern-output/
-/research/wyvern-logo-*.png
