@@ -291,8 +291,8 @@ fn marker_tracks(path: &Path, source_rate: u32, position: u64) -> Vec<(Option<u3
     out
 }
 
-/// Appends audio files to the end of a project, one track per file, with HOFA-style marker
-/// spacing. Returns the new clip ids.
+/// Appends audio files to the end of a project, one track per file, spaced by the project's
+/// pause and marker settings. Returns the new clip ids.
 pub fn import_audio(
     project: &mut Project,
     paths: &[PathBuf],
